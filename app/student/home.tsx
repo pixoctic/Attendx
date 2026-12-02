@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   View,
   Text,
@@ -133,6 +133,13 @@ export default function HomeScreen() {
       },
     ],
   });
+
+  // Activity points - below 60 = red, 60+ = green (no upper limit)
+  const ACTIVITY_POINTS = 68; // Demo value - replace with real data
+  const getActivityPointsColor = (points: number) => (points < 60 ? '#DC2626' : '#109D6D');
+  const getActivityPointsLabel = (points: number) => (points < 60 ? 'Low Activity' : 'Active');
+  const getActivityPointsBg = (points: number) => (points < 60 ? '#FEF2F2' : '#ECFDF5');
+  const getActivityPointsBorder = (points: number) => (points < 60 ? '#FECACA' : '#A7F3D0');
 
   const handleProfilePress = () => {
     Alert.alert(
@@ -323,6 +330,26 @@ export default function HomeScreen() {
                 <View style={styles.missedPill}>
                   <Text style={styles.missedPillText} numberOfLines={1}>
                     Missed
+                  </Text>
+                </View>
+              </View>
+
+              {/* Activity Points Metric */}
+              <View style={styles.metricRowCard}>
+                <View style={styles.metricLeftGroup}>
+                  <View style={[styles.metricIconPurple, { backgroundColor: getActivityPointsBg(ACTIVITY_POINTS) }]}>
+                    <Feather name="zap" size={14} color={getActivityPointsColor(ACTIVITY_POINTS)} />
+                  </View>
+                  <View>
+                    <Text style={styles.metricLabel}>Activity Points</Text>
+                    <Text style={[styles.metricValue, { color: getActivityPointsColor(ACTIVITY_POINTS) }]}>
+                      {ACTIVITY_POINTS}
+                    </Text>
+                  </View>
+                </View>
+                <View style={[styles.activityPointsPill, { backgroundColor: getActivityPointsBg(ACTIVITY_POINTS), borderColor: getActivityPointsBorder(ACTIVITY_POINTS) }]}>
+                  <Text style={[styles.activityPointsPillText, { color: getActivityPointsColor(ACTIVITY_POINTS) }]} numberOfLines={1}>
+                    {getActivityPointsLabel(ACTIVITY_POINTS)}
                   </Text>
                 </View>
               </View>
@@ -812,6 +839,24 @@ const styles = StyleSheet.create({
     fontSize: 9,
     fontWeight: '700',
     color: '#DC2626',
+  },
+  metricIconPurple: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  activityPointsPill: {
+    borderWidth: 1,
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 999,
+    flexShrink: 0,
+  },
+  activityPointsPillText: {
+    fontSize: 9,
+    fontWeight: '700',
   },
   qrTriggerCard: {
     backgroundColor: '#FFFFFF',
