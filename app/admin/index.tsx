@@ -539,6 +539,7 @@ const styles = StyleSheet.create({
   statusPendingText: { color: '#D97706', fontSize: 10, fontWeight: '800' },
   statusRevoked: { backgroundColor: '#FEF2F2', borderColor: '#FECACA' },
   statusRevokedText: { color: '#DC2626', fontSize: 10, fontWeight: '800' },
+  statusPillText: { fontSize: 10, fontWeight: '800' },
 
   // Academics
   cardTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A' },
