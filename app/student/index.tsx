@@ -9,7 +9,7 @@ import CoursesScreen from './courses';
 import ChatScreen from './chat';
 
 export default function StudentPortalShell() {
-  const [bottomTab, setBottomTab] = useState<'Home' | 'Attendance' | 'Courses' | 'Chat'>('Chat');
+  const [bottomTab, setBottomTab] = useState<'Home' | 'Attendance' | 'Courses' | 'Chat'>('Home');
 
   return (
     <View style={styles.container}>

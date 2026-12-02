@@ -66,7 +66,7 @@ export default function TeacherCoursesScreen() {
       'Prof. Dr. Henderson • FAC-104\nComputer Science & Engineering',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Logout', style: 'destructive', onPress: () => router.replace('/') },
+        { text: 'Logout', style: 'destructive', onPress: () => router.replace('/login') },
       ]
     );
   };

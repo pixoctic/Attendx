@@ -176,7 +176,7 @@ export default function TeacherChatScreen() {
       'Prof. Dr. Henderson • FAC-104\nAcademic Communications',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Logout', style: 'destructive', onPress: () => router.replace('/') },
+        { text: 'Logout', style: 'destructive', onPress: () => router.replace('/login') },
       ]
     );
   };

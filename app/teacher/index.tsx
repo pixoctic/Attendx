@@ -108,18 +108,7 @@ export default function TeacherHomeScreen() {
   };
 
   const handleProfilePress = () => {
-    Alert.alert(
-      'Faculty Profile',
-      'Prof. Dr. Henderson • FAC-104\nComputer Science & Engineering',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Logout',
-          style: 'destructive',
-          onPress: () => router.replace('/'),
-        },
-      ]
-    );
+    router.push('/teacher/profile');
   };
 
   return (
@@ -514,7 +503,8 @@ export default function TeacherHomeScreen() {
             Faculty Chat
           </Text>
         </TouchableOpacity>
-      </View>
+
+        </View>
 
       {/* ==================== MANUAL ENTRY MODAL ==================== */}
       <Modal

@@ -142,18 +142,7 @@ export default function HomeScreen() {
   const getActivityPointsBorder = (points: number) => (points < 60 ? '#FECACA' : '#A7F3D0');
 
   const handleProfilePress = () => {
-    Alert.alert(
-      'Student Profile',
-      'Alex • CS-2024-88\nComputer Science (Sem 4)\n\n1 Unread Notification',
-      [
-        { text: 'Close', style: 'cancel' },
-        { 
-          text: 'Logout', 
-          style: 'destructive',
-          onPress: () => router.replace('/')
-        },
-      ]
-    );
+    router.push('/student/profile');
   };
 
   return (

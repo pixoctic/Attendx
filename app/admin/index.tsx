@@ -134,7 +134,7 @@ export default function AdminPortalScreen() {
             </View>
             <Text style={styles.subtitleText}>Department of Computer Engineering</Text>
           </View>
-          <TouchableOpacity style={styles.logoutBtn} onPress={() => router.replace('/')}>
+          <TouchableOpacity style={styles.logoutBtn} onPress={() => router.replace('/login')}>
             <Feather name="log-out" size={17} color="#7C3AED" />
           </TouchableOpacity>
         </View>

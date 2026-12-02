@@ -68,7 +68,7 @@ export default function TeacherAttendanceLedgerScreen() {
       'Prof. Dr. Henderson • FAC-104\nCS 3rd Year • Sec B',
       [
         { text: 'Cancel', style: 'cancel' },
-        { text: 'Logout', style: 'destructive', onPress: () => router.replace('/') },
+        { text: 'Logout', style: 'destructive', onPress: () => router.replace('/login') },
       ]
     );
   };
