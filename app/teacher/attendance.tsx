@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useCallback, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -7,29 +7,39 @@ import {
   TouchableOpacity,
   TextInput,
   Alert,
+  StatusBar,
 } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
+import { useTheme } from '../../lib/ThemeContext';
+import { getTeacherColors } from '../../lib/teacherTheme';
+import TeacherBottomNav from '../../components/TeacherBottomNav';
+import {
+  DEFAULT_SUBJECTS,
+  STUDENT_DIRECTORY,
+  YEARS,
+  YearKey,
+  TeacherSessionContext,
+  loadTeacherContext,
+  calcPct,
+} from '../../lib/teacherData';
+import {
+  getActiveSemesterConfig,
+  getSemesterDurationText,
+  DEFAULT_SEMESTER_CONFIGS,
+  SemesterConfig,
+} from '../../lib/semesterStore';
+import {
+  AttendanceMatrix,
+  AttendanceStatus,
+  getAttendanceMatrix,
+  getSessionOverrides,
+  commitSubjectLedgerOverrides,
+  sendShortageWarning,
+} from '../../lib/attendanceStore';
 
-type AttendanceStatus = 'P' | 'A' | 'L';
 type FilterType = 'All' | 'Absent' | 'Present' | 'Late';
-
-interface RosterStudent {
-  id: string;
-  rollShort: string;
-  name: string;
-  rollFull: string;
-  currentPct: string;
-  status: AttendanceStatus;
-}
-
-const INITIAL_ROSTER: RosterStudent[] = [
-  { id: '1', rollShort: '19', name: 'Rohan Sharma', rollFull: 'CS-24-019', currentPct: '68.2%', status: 'A' },
-  { id: '2', rollShort: '22', name: 'Priya Patel', rollFull: 'CS-24-022', currentPct: '91.0%', status: 'P' },
-  { id: '3', rollShort: '34', name: 'Devansh Varma', rollFull: 'CS-24-034', currentPct: '83.5%', status: 'L' },
-];
-
-const SUBJECTS = ['All Core Subjects', 'CS301 Operating Systems', 'CS201 Data Structures'];
+type YearFilter = 'All Years' | YearKey;
 
 const CALENDAR_DAYS = [
   { day: 'MON', date: '21', type: 'regular' },
@@ -42,69 +52,213 @@ const CALENDAR_DAYS = [
 ];
 
 export default function TeacherAttendanceLedgerScreen() {
-  const [selectedSubject, setSelectedSubject] = useState(SUBJECTS[0]);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [statusFilter, setStatusFilter] = useState<FilterType>('Absent');
-  const [roster, setRoster] = useState<RosterStudent[]>(INITIAL_ROSTER);
+  const { isDark } = useTheme();
+  const t = getTeacherColors(isDark);
 
-  const updateStatus = (id: string, nextStatus: AttendanceStatus) => {
-    setRoster((prev) =>
-      prev.map((student) => (student.id === id ? { ...student, status: nextStatus } : student))
-    );
+  const [teacher, setTeacher] = useState<TeacherSessionContext>({
+    fullName: 'Prof. Dr. Henderson',
+    initials: 'AL',
+    staffId: 'FAC-104',
+    department: 'Computer Science & Engineering',
+    isClassTeacher: true,
+    classYear: 'Year 3',
+    classSection: 'Sec B',
+    subjects: DEFAULT_SUBJECTS,
+  });
+
+  const [activeSem, setActiveSem] = useState<SemesterConfig>(DEFAULT_SEMESTER_CONFIGS[5]);
+
+  const [selectedYear, setSelectedYear] = useState<YearFilter>('All Years');
+  const [selectedSubjectCode, setSelectedSubjectCode] = useState<string>('CS301');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<FilterType>('All');
+
+  // Track today's live session status per [subjectCode:studentId]
+  const [sessionStatuses, setSessionStatuses] = useState<Record<string, AttendanceStatus>>({});
+
+  // Persisted attendance matrix from AsyncStorage
+  const [attendanceMatrix, setAttendanceMatrix] = useState<AttendanceMatrix>({});
+
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      Promise.all([
+        loadTeacherContext(),
+        getAttendanceMatrix(),
+        getSessionOverrides(),
+        getActiveSemesterConfig(),
+      ]).then(([ctx, matrix, overrides, semCfg]) => {
+        if (!active) return;
+        setTeacher(ctx);
+        setAttendanceMatrix(matrix);
+        setSessionStatuses(overrides);
+        setActiveSem(semCfg);
+      });
+      return () => {
+        active = false;
+      };
+    }, [])
+  );
+
+  // Subjects available under the selected Year filter
+  const visibleSubjects = useMemo(() => {
+    if (selectedYear === 'All Years') return teacher.subjects;
+    return teacher.subjects.filter((s) => s.year === selectedYear);
+  }, [teacher.subjects, selectedYear]);
+
+  // Keep selectedSubjectCode valid when switching years
+  useEffect(() => {
+    if (
+      visibleSubjects.length > 0 &&
+      !visibleSubjects.some((s) => s.code === selectedSubjectCode)
+    ) {
+      setSelectedSubjectCode(visibleSubjects[0].code);
+    }
+  }, [visibleSubjects, selectedSubjectCode]);
+
+  const activeSubject =
+    visibleSubjects.find((s) => s.code === selectedSubjectCode) ||
+    teacher.subjects[0];
+
+  // Enrolled students for the active subject
+  const subjectStudents = useMemo(() => {
+    return STUDENT_DIRECTORY.filter(
+      (student) => student.subjectAttendance[activeSubject.code] !== undefined
+    ).map((student) => {
+      const rawStat =
+        attendanceMatrix[student.id]?.[activeSubject.code] ??
+        student.subjectAttendance[activeSubject.code];
+      const pct = calcPct(rawStat.attended, rawStat.total);
+      const stat = {
+        ...rawStat,
+        pct,
+        missed: Math.max(0, rawStat.total - rawStat.attended),
+        neededFor75:
+          pct >= 75 ? 0 : Math.max(1, Math.ceil(3 * rawStat.total - 4 * rawStat.attended)),
+      };
+      const key = `${activeSubject.code}:${student.id}`;
+      const status: AttendanceStatus = sessionStatuses[key] ?? 'P';
+      return { student, stat, status };
+    });
+  }, [activeSubject.code, sessionStatuses, attendanceMatrix]);
+
+  // Subject-wide aggregate metrics
+  const avgSubjectPct = useMemo(() => {
+    if (subjectStudents.length === 0) return '0.0';
+    const sum = subjectStudents.reduce((acc, item) => acc + item.stat.pct, 0);
+    return (sum / subjectStudents.length).toFixed(1);
+  }, [subjectStudents]);
+
+  const atRiskStudents = useMemo(
+    () =>
+      subjectStudents
+        .filter((item) => item.stat.pct < 75)
+        .sort((a, b) => a.stat.pct - b.stat.pct),
+    [subjectStudents]
+  );
+
+  const safeCount = subjectStudents.length - atRiskStudents.length;
+
+  const presentSessionCount = subjectStudents.filter((i) => i.status === 'P').length;
+  const absentSessionCount = subjectStudents.filter((i) => i.status === 'A').length;
+  const lateSessionCount = subjectStudents.filter((i) => i.status === 'L').length;
+
+  const filteredRoster = useMemo(() => {
+    return subjectStudents.filter(({ student, status }) => {
+      const q = searchQuery.trim().toLowerCase();
+      const matchesQuery =
+        !q ||
+        student.name.toLowerCase().includes(q) ||
+        student.rollNo.toLowerCase().includes(q);
+      if (!matchesQuery) return false;
+      if (statusFilter === 'All') return true;
+      if (statusFilter === 'Absent') return status === 'A';
+      if (statusFilter === 'Present') return status === 'P';
+      if (statusFilter === 'Late') return status === 'L';
+      return true;
+    });
+  }, [subjectStudents, searchQuery, statusFilter]);
+
+  const updateStatus = (studentId: string, nextStatus: AttendanceStatus) => {
+    const key = `${activeSubject.code}:${studentId}`;
+    setSessionStatuses((prev) => ({ ...prev, [key]: nextStatus }));
   };
 
   const handleMarkRemainingPresent = () => {
-    setRoster((prev) => prev.map((s) => (s.status === 'A' ? { ...s, status: 'P' } : s)));
-    Alert.alert('Updated', 'All remaining absent students marked Present.');
-  };
-
-  const handleSaveLedger = () => {
-    Alert.alert('Ledger Saved ✅', 'Attendance overrides synced to CS 3rd Year • Sec B.');
-  };
-
-  const handleProfilePress = () => {
+    setSessionStatuses((prev) => {
+      const updated = { ...prev };
+      subjectStudents.forEach(({ student, status }) => {
+        if (status === 'A') {
+          updated[`${activeSubject.code}:${student.id}`] = 'P';
+        }
+      });
+      return updated;
+    });
     Alert.alert(
-      'Class Teacher Portal',
-      'Prof. Dr. Henderson • FAC-104\nCS 3rd Year • Sec B',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Logout', style: 'destructive', onPress: () => router.replace('/login') },
-      ]
+      'Roster Updated',
+      `All absent students in ${activeSubject.code} marked Present.`
     );
   };
 
-  const filteredRoster = roster.filter((s) => {
-    const matchesQuery =
-      s.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      s.rollFull.toLowerCase().includes(searchQuery.toLowerCase());
-    if (!matchesQuery) return false;
-    if (statusFilter === 'All') return true;
-    if (statusFilter === 'Absent') return s.status === 'A';
-    if (statusFilter === 'Present') return s.status === 'P';
-    if (statusFilter === 'Late') return s.status === 'L';
-    return true;
-  });
+  const handleSaveLedger = async () => {
+    const statusesByStudentId: Record<string, AttendanceStatus> = {};
+    subjectStudents.forEach(({ student, status }) => {
+      statusesByStudentId[student.id] = status;
+    });
+    const updatedMatrix = await commitSubjectLedgerOverrides({
+      subjectCode: activeSubject.code,
+      statusesByStudentId,
+    });
+    setAttendanceMatrix(updatedMatrix);
+    Alert.alert(
+      'Ledger Saved',
+      `${activeSubject.code} (${activeSubject.year} ${activeSubject.section}) synced to student attendance.`
+    );
+  };
 
   return (
-    <View style={styles.root}>
+    <View style={[styles.root, { backgroundColor: t.bg }]}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={t.headerBg} />
+
       {/* ==================== TOP APP BAR ==================== */}
-      <View style={styles.header}>
+      <View
+        style={[
+          styles.header,
+          { backgroundColor: t.headerBg, borderBottomColor: t.headerBorder },
+        ]}
+      >
         <View style={styles.headerLeft}>
-          <TouchableOpacity activeOpacity={0.8} style={styles.avatarCircle} onPress={handleProfilePress}>
-            <Text style={styles.avatarText}>AL</Text>
+          <TouchableOpacity
+            activeOpacity={0.8}
+            style={[
+              styles.avatarCircle,
+              { backgroundColor: t.brandSolid, borderColor: t.brandSoftBorder },
+            ]}
+            onPress={() => router.push('/teacher/profile')}
+          >
+            <Text style={styles.avatarText}>{teacher.initials}</Text>
           </TouchableOpacity>
           <View>
-            <Text style={styles.portalKicker}>CLASS TEACHER PORTAL</Text>
-            <Text style={styles.portalTitle}>Faculty Companion</Text>
+            <Text style={[styles.portalKicker, { color: t.textMuted }]}>
+              SUBJECT ATTENDANCE LEDGER
+            </Text>
+            <Text style={[styles.portalTitle, { color: t.textPrimary }]}>Faculty Companion</Text>
           </View>
         </View>
 
-        <TouchableOpacity
-          style={styles.tuneBtn}
-          onPress={() => Alert.alert('Filters', 'Section: CS 3rd Year Sec B • Cutoff: 75%')}
-        >
-          <Feather name="sliders" size={20} color="#3D4A42" />
-        </TouchableOpacity>
+        {teacher.isClassTeacher && (
+          <TouchableOpacity
+            style={[styles.classHubPill, { backgroundColor: t.warningSoftBg }]}
+            onPress={() => router.replace('/teacher/my-class')}
+          >
+            <MaterialCommunityIcons
+              name="account-school-outline"
+              size={14}
+              color={t.warningText}
+            />
+            <Text style={[styles.classHubPillText, { color: t.warningText }]}>My Class</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       {/* ==================== MAIN SCROLLABLE CONTENT ==================== */}
@@ -112,360 +266,400 @@ export default function TeacherAttendanceLedgerScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Breadcrumb & Sync Status */}
-        <View style={styles.breadcrumbRow}>
-          <View style={styles.batchPill}>
-            <View style={styles.pulseDot} />
-            <Text style={styles.batchPillText}>CS 3rd Year • Sec B</Text>
-            <Text style={styles.batchPipe}>|</Text>
-            <Text style={styles.batchCount}>62 Students</Text>
-          </View>
-
-          <View style={styles.syncRow}>
-            <MaterialCommunityIcons name="check-decagram" size={14} color="#006947" />
-            <Text style={styles.syncText}>Synced 10:42 AM</Text>
-          </View>
-        </View>
-
         {/* Page Heading */}
         <View style={styles.titleBlock}>
-          <Text style={styles.pageTitle}>Attendance & Warning Ledger</Text>
-          <Text style={styles.pageSubtitle}>
-            Monitor real-time debarment risks & semester thresholds
+          <Text style={[styles.pageTitle, { color: t.textPrimary }]}>Subject Attendance</Text>
+          <Text style={[styles.pageSubtitle, { color: t.textSecondary }]}>
+            Filter by year and subject to review shortage risks and overrides
           </Text>
         </View>
 
-        {/* Subject Filter Strip */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.subjectStrip}
-        >
-          {SUBJECTS.map((subj) => {
-            const isActive = selectedSubject === subj;
-            return (
-              <TouchableOpacity
-                key={subj}
-                style={[styles.subjectChip, isActive && styles.subjectChipActive]}
-                onPress={() => setSelectedSubject(subj)}
-              >
-                <Text style={[styles.subjectChipText, isActive && styles.subjectChipTextActive]}>
-                  {subj}
-                </Text>
-                {isActive && <Feather name="chevron-down" size={14} color="#FFFFFF" />}
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+        {/* 1. YEAR FILTER STRIP */}
+        <View style={styles.filterGroup}>
+          <Text style={[styles.filterKicker, { color: t.textMuted }]}>FILTER BY YEAR</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.horizontalStrip}
+          >
+            {(['All Years', ...YEARS] as YearFilter[]).map((yr) => {
+              const active = selectedYear === yr;
+              return (
+                <TouchableOpacity
+                  key={yr}
+                  style={[
+                    styles.yearChip,
+                    {
+                      backgroundColor: active ? t.indigoSolid : t.cardBg,
+                      borderColor: active ? t.indigoSolid : t.cardBorder,
+                    },
+                  ]}
+                  onPress={() => setSelectedYear(yr)}
+                >
+                  <Text
+                    style={[
+                      styles.yearChipText,
+                      { color: active ? '#FFFFFF' : t.textSecondary },
+                    ]}
+                  >
+                    {yr}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
 
-        {/* ==================== HERO BENTO TRIAD ==================== */}
-        <View style={styles.heroCard}>
+        {/* 2. SUBJECT FILTER STRIP (DRIVES ALL SECTIONS BELOW) */}
+        <View style={styles.filterGroup}>
+          <Text style={[styles.filterKicker, { color: t.textMuted }]}>SELECT SUBJECT</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.horizontalStrip}
+          >
+            {visibleSubjects.map((subj) => {
+              const active = activeSubject.code === subj.code;
+              return (
+                <TouchableOpacity
+                  key={subj.code}
+                  style={[
+                    styles.subjectChip,
+                    {
+                      backgroundColor: active ? t.brandSolid : t.cardBg,
+                      borderColor: active ? t.brandSolid : t.cardBorder,
+                    },
+                  ]}
+                  onPress={() => setSelectedSubjectCode(subj.code)}
+                >
+                  <Text
+                    style={[
+                      styles.subjectChipText,
+                      { color: active ? '#FFFFFF' : t.textPrimary },
+                    ]}
+                  >
+                    {subj.shortName}
+                  </Text>
+                  <View
+                    style={[
+                      styles.subjectYearTag,
+                      {
+                        backgroundColor: active
+                          ? 'rgba(255,255,255,0.22)'
+                          : t.surfaceSoft,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.subjectYearTagText,
+                        { color: active ? '#FFFFFF' : t.textMuted },
+                      ]}
+                    >
+                      {subj.year}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
+
+        {/* ==================== SEMESTER WINDOW PILL ==================== */}
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            backgroundColor: t.cardBg,
+            borderColor: t.cardBorder,
+            borderWidth: 1,
+            borderRadius: 12,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+          }}
+        >
+          <Feather name="calendar" size={13} color={t.brandText} />
+          <Text style={{ fontSize: 11, fontWeight: '700', color: t.textSecondary }}>
+            Sem {activeSem.sem} • {getSemesterDurationText(activeSem)}
+          </Text>
+        </View>
+
+        {/* ==================== SUBJECT OVERALL ATTENDANCE HERO ==================== */}
+        <View
+          style={[
+            styles.heroCard,
+            {
+              backgroundColor: t.brandHeroBg,
+              elevation: isDark ? 0 : 5,
+              borderWidth: isDark ? 1 : 0,
+              borderColor: t.brandSoftBorder,
+            },
+          ]}
+        >
           <View style={styles.heroGlow} />
 
           <View style={styles.heroTopRow}>
             <View style={styles.heroLabelRow}>
               <Feather name="bar-chart-2" size={14} color="#82F9C1" />
-              <Text style={styles.heroKicker}>OVERALL BATCH HEALTH</Text>
+              <Text style={styles.heroKicker}>
+                {activeSubject.code} • {activeSubject.year.toUpperCase()} {activeSubject.section.toUpperCase()}
+              </Text>
             </View>
-            <View style={styles.heroTrendPill}>
-              <Feather name="arrow-up" size={12} color="#FFFFFF" />
-              <Text style={styles.heroTrendText}>+1.8% vs last week</Text>
+            <View style={styles.heroHallPill}>
+              <Text style={styles.heroHallText}>{activeSubject.hall}</Text>
             </View>
           </View>
+
+          <Text style={styles.heroSubjectName}>{activeSubject.name}</Text>
 
           <View style={styles.heroMainRow}>
             <View>
               <Text style={styles.heroPercent}>
-                84.2<Text style={styles.heroPercentSym}>%</Text>
+                {avgSubjectPct}
+                <Text style={styles.heroPercentSym}>%</Text>
               </Text>
-              <Text style={styles.heroSubLabel}>Average Batch Attendance</Text>
+              <Text style={styles.heroSubLabel}>Overall Subject Attendance</Text>
             </View>
 
             <View style={styles.miniDonut}>
-              <Text style={styles.miniDonutText}>84%</Text>
+              <Text style={styles.miniDonutText}>{Math.round(Number(avgSubjectPct))}%</Text>
             </View>
           </View>
 
           <View style={styles.heroDividerRow}>
             <View style={styles.heroStatCol}>
-              <Text style={styles.heroStatLabel}>Target</Text>
-              <Text style={styles.heroStatValue}>75.0%</Text>
+              <Text style={styles.heroStatLabel}>Lectures</Text>
+              <Text style={styles.heroStatValue}>{activeSubject.lecturesTaken} hrs</Text>
             </View>
             <View style={[styles.heroStatCol, styles.heroStatBorder]}>
-              <Text style={styles.heroStatLabel}>Lectures Taken</Text>
-              <Text style={styles.heroStatValue}>44 hrs</Text>
+              <Text style={styles.heroStatLabel}>Safe (75%+)</Text>
+              <Text style={styles.heroStatValue}>
+                {safeCount} / {subjectStudents.length}
+              </Text>
             </View>
             <View style={styles.heroStatCol}>
-              <Text style={styles.heroStatLabel}>Safe Zone</Text>
-              <Text style={styles.heroStatValue}>56 / 62</Text>
-            </View>
-          </View>
-        </View>
-
-        {/* Secondary Bento Row */}
-        <View style={styles.bentoRow}>
-          <View style={styles.bentoLeftCard}>
-            <View style={styles.bentoCardTop}>
-              <View style={styles.bentoIconGreen}>
-                <Feather name="users" size={16} color="#006947" />
-              </View>
-              <Text style={styles.bentoCornerText}>Section B</Text>
-            </View>
-            <View style={{ marginTop: 10 }}>
-              <Text style={styles.bentoBigNum}>62</Text>
-              <Text style={styles.bentoSubText}>Total Students</Text>
-            </View>
-          </View>
-
-          <View style={styles.bentoRightCard}>
-            <View style={styles.bentoCardTop}>
-              <View style={styles.bentoIconRed}>
-                <Feather name="alert-triangle" size={16} color="#BA1A1A" />
-              </View>
-              <View style={styles.urgentPill}>
-                <Text style={styles.urgentPillText}>URGENT</Text>
-              </View>
-            </View>
-            <View style={{ marginTop: 10 }}>
-              <View style={styles.shortageNumRow}>
-                <Text style={styles.shortageBigNum}>6 Students</Text>
-                <Text style={styles.shortageCutoff}>{'< 75% Cutoff'}</Text>
-              </View>
-              <Text style={styles.shortageSubText}>Debarment warning active</Text>
-            </View>
-          </View>
-        </View>
-
-        {/* ==================== SHORT WARNING ALERT BANNER ==================== */}
-        <View style={styles.alertBannerCard}>
-          <View style={styles.alertBannerTop}>
-            <View style={styles.alertIconBox}>
-              <MaterialCommunityIcons name="alert-decagram-outline" size={22} color="#BA1A1A" />
-            </View>
-            <View style={{ flex: 1 }}>
-              <View style={styles.alertTitleRow}>
-                <Text style={styles.alertTitle}>Attendance Shortage Risk</Text>
-                <View style={styles.ruleBadge}>
-                  <Text style={styles.ruleBadgeText}>Rule 14-B</Text>
-                </View>
-              </View>
-              <Text style={styles.alertDesc}>
-                University mandatory 75% cutoff threshold applies for mid-semester exam eligibility. 6 candidates need immediate intervention.
+              <Text style={styles.heroStatLabel}>Shortage</Text>
+              <Text style={[styles.heroStatValue, atRiskStudents.length > 0 && { color: '#FCA5A5' }]}>
+                {atRiskStudents.length} Students
               </Text>
             </View>
           </View>
-
-          <TouchableOpacity
-            activeOpacity={0.88}
-            style={styles.masterWarnBtn}
-            onPress={() =>
-              Alert.alert(
-                'Warning Notices Dispatched ✅',
-                'SMS, Email, and App Push warnings sent to all 6 at-risk students and their parents.'
-              )
-            }
-          >
-            <MaterialCommunityIcons name="bullhorn-outline" size={18} color="#FFFFFF" />
-            <Text style={styles.masterWarnBtnText}>
-              Send Warning Notice to All 6 Students & Parents
-            </Text>
-          </TouchableOpacity>
         </View>
 
-        {/* ==================== AT-RISK STUDENTS LIST ==================== */}
+        {/* ==================== SUBJECT-SPECIFIC STUDENTS REQUIRING ACTION ==================== */}
         <View style={styles.sectionHeaderRow}>
           <View style={styles.sectionTitleGroup}>
-            <Text style={styles.sectionHeading}>Students Requiring Attention</Text>
-            <View style={styles.redCountCircle}>
-              <Text style={styles.redCountText}>3</Text>
+            <Text style={[styles.sectionHeading, { color: t.textPrimary }]}>
+              Action Needed ({activeSubject.code})
+            </Text>
+            <View
+              style={[
+                styles.countBadge,
+                { backgroundColor: atRiskStudents.length > 0 ? t.dangerSolid : t.brandSolid },
+              ]}
+            >
+              <Text style={styles.countBadgeText}>{atRiskStudents.length}</Text>
             </View>
           </View>
-          <TouchableOpacity onPress={() => Alert.alert('At-Risk List', 'Showing all 6 students below 75%.')}>
-            <Text style={styles.viewAllLink}>View All 6</Text>
-          </TouchableOpacity>
+          <Text style={[styles.cutoffTag, { color: t.textMuted }]}>Below 75% cutoff</Text>
         </View>
 
-        {/* Student 1: Rohan Sharma */}
-        <View style={styles.studentCard}>
-          <View style={styles.studentCardTop}>
-            <View style={styles.studentIdentity}>
-              <View style={[styles.studentAvatar, { backgroundColor: 'rgba(186, 26, 26, 0.1)' }]}>
-                <Text style={[styles.studentAvatarText, { color: '#BA1A1A' }]}>RS</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <View style={styles.nameRollRow}>
-                  <Text style={styles.studentName}>Rohan Sharma</Text>
-                  <Text style={styles.studentRoll}>(CS-24-019)</Text>
+        {atRiskStudents.length === 0 ? (
+          <View
+            style={[
+              styles.emptySafeCard,
+              { backgroundColor: t.cardBg, borderColor: t.brandSoftBorder },
+            ]}
+          >
+            <Feather name="check-circle" size={20} color={t.brandText} />
+            <Text style={[styles.emptySafeText, { color: t.textPrimary }]}>
+              All tracked students are at or above 75% in {activeSubject.code}.
+            </Text>
+          </View>
+        ) : (
+          atRiskStudents.map(({ student, stat }) => {
+            const isCritical = stat.pct < 70;
+            const deficit = (75 - stat.pct).toFixed(1);
+            return (
+              <View
+                key={student.id}
+                style={[styles.studentCard, { backgroundColor: t.cardBg, borderColor: t.cardBorder }]}
+              >
+                <View style={styles.studentCardTop}>
+                  <View style={styles.studentIdentity}>
+                    <View
+                      style={[
+                        styles.studentAvatar,
+                        { backgroundColor: isCritical ? t.dangerSoftBg : t.warningSoftBg },
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.studentAvatarText,
+                          { color: isCritical ? t.dangerText : t.warningText },
+                        ]}
+                      >
+                        {student.initials}
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <View style={styles.nameRollRow}>
+                        <Text style={[styles.studentName, { color: t.textPrimary }]}>
+                          {student.name}
+                        </Text>
+                        <Text style={[styles.studentRoll, { color: t.textMuted }]}>
+                          ({student.rollNo})
+                        </Text>
+                      </View>
+                      <Text style={[styles.studentStats, { color: t.textSecondary }]}>
+                        <Text style={[styles.pctRed, { color: t.dangerText }]}>{stat.pct}%</Text> in{' '}
+                        {activeSubject.code} • Attended {stat.attended}/{stat.total}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.riskPill,
+                      { backgroundColor: isCritical ? t.dangerSoftBg : t.warningSoftBg },
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.dotSmall,
+                        { backgroundColor: isCritical ? t.dangerText : t.warningSolid },
+                      ]}
+                    />
+                    <Text
+                      style={[
+                        styles.riskPillText,
+                        { color: isCritical ? t.dangerText : t.warningText },
+                      ]}
+                    >
+                      {isCritical ? 'Critical' : 'Borderline'}
+                    </Text>
+                  </View>
                 </View>
-                <Text style={styles.studentStats}>
-                  <Text style={styles.pctRed}>68.2%</Text> • Missed 14/44 classes
-                </Text>
-              </View>
-            </View>
-            <View style={styles.criticalPill}>
-              <View style={[styles.dotSmall, { backgroundColor: '#BA1A1A' }]} />
-              <Text style={styles.criticalPillText}>Critical Debar Risk</Text>
-            </View>
-          </View>
 
-          <View style={styles.deficitBox}>
-            <View style={styles.deficitLeft}>
-              <Feather name="alert-circle" size={15} color="#BA1A1A" />
-              <Text style={styles.deficitText}>
-                Needs <Text style={styles.deficitBoldRed}>7 consecutive classes</Text> to reach 75%
-              </Text>
-            </View>
-            <Text style={styles.deficitVal}>Deficit: -6.8%</Text>
-          </View>
-
-          <View style={styles.studentActionRow}>
-            <TouchableOpacity
-              style={styles.studentBtnNeutral}
-              onPress={() => Alert.alert('Notified', 'Warning chat sent to Rohan Sharma.')}
-            >
-              <Feather name="message-square" size={14} color="#006947" />
-              <Text style={styles.studentBtnNeutralText}>Notify Student</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.studentBtnDanger}
-              onPress={() => Alert.alert('Calling Parent', 'Dialing registered guardian for Rohan Sharma...')}
-            >
-              <Feather name="phone" size={14} color="#BA1A1A" />
-              <Text style={styles.studentBtnDangerText}>Call Parent</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* Student 2: Sneha Kapoor */}
-        <View style={styles.studentCard}>
-          <View style={styles.studentCardTop}>
-            <View style={styles.studentIdentity}>
-              <View style={[styles.studentAvatar, { backgroundColor: '#E5EEFF' }]}>
-                <Text style={[styles.studentAvatarText, { color: '#4B41E1' }]}>SK</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <View style={styles.nameRollRow}>
-                  <Text style={styles.studentName}>Sneha Kapoor</Text>
-                  <Text style={styles.studentRoll}>(CS-24-041)</Text>
+                <View
+                  style={[
+                    styles.deficitBox,
+                    { backgroundColor: t.surfaceSoft, borderColor: t.surfaceSoftBorder },
+                  ]}
+                >
+                  <View style={styles.deficitLeft}>
+                    <Feather
+                      name={isCritical ? 'alert-circle' : 'clock'}
+                      size={14}
+                      color={isCritical ? t.dangerText : t.warningText}
+                    />
+                    <Text style={[styles.deficitText, { color: t.textPrimary }]}>
+                      Needs{' '}
+                      <Text style={{ fontWeight: '800', color: isCritical ? t.dangerText : t.textPrimary }}>
+                        {stat.neededFor75} consecutive {activeSubject.code} classes
+                      </Text>{' '}
+                      for 75%
+                    </Text>
+                  </View>
+                  <Text style={[styles.deficitVal, { color: t.textMuted }]}>-{deficit}%</Text>
                 </View>
-                <Text style={styles.studentStats}>
-                  <Text style={styles.pctRed}>71.4%</Text> • Missed 12/42 classes
-                </Text>
-              </View>
-            </View>
-            <View style={styles.borderlinePill}>
-              <View style={[styles.dotSmall, { backgroundColor: '#F59E0B' }]} />
-              <Text style={styles.borderlinePillText}>Borderline Warning</Text>
-            </View>
-          </View>
 
-          <View style={styles.deficitBox}>
-            <View style={styles.deficitLeft}>
-              <Feather name="clock" size={15} color="#3D4A42" />
-              <Text style={styles.deficitText}>
-                Needs <Text style={styles.deficitBoldDark}>4 classes</Text> to reach 75%
-              </Text>
-            </View>
-            <Text style={styles.deficitVal}>Deficit: -3.6%</Text>
-          </View>
+                <View style={[styles.studentActionRow, { borderTopColor: t.divider }]}>
+                  <TouchableOpacity
+                    style={[styles.studentBtnNeutral, { backgroundColor: t.surfaceSoft }]}
+                    onPress={async () => {
+                      await sendShortageWarning({
+                        studentId: student.id,
+                        rollNo: student.rollNo,
+                        subjectCode: activeSubject.code,
+                        message: `Your ${activeSubject.code} attendance is ${stat.pct}%. Attend the next ${stat.neededFor75} classes to reach 75%.`,
+                        sentBy: teacher.fullName,
+                      });
+                      Alert.alert('Subject Warning Sent', `Warning synced to ${student.name}'s dashboard.`);
+                    }}
+                  >
+                    <Feather name="message-square" size={14} color={t.brandText} />
+                    <Text style={[styles.studentBtnNeutralText, { color: t.textPrimary }]}>
+                      Warn Student
+                    </Text>
+                  </TouchableOpacity>
 
-          <View style={styles.studentActionRow}>
-            <TouchableOpacity
-              style={styles.studentBtnNeutral}
-              onPress={() => Alert.alert('Notified', 'Reminder sent to Sneha Kapoor.')}
-            >
-              <Feather name="message-square" size={14} color="#006947" />
-              <Text style={styles.studentBtnNeutralText}>Notify Student</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.studentBtnNeutral}
-              onPress={() => Alert.alert('Email Sent', 'Shortage notice emailed to Sneha Kapoor.')}
-            >
-              <Feather name="mail" size={14} color="#3D4A42" />
-              <Text style={styles.studentBtnMutedText}>Email Notice</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* Student 3: Arjun Mehta */}
-        <View style={styles.studentCard}>
-          <View style={styles.studentCardTop}>
-            <View style={styles.studentIdentity}>
-              <View style={[styles.studentAvatar, { backgroundColor: '#E5EEFF' }]}>
-                <Text style={[styles.studentAvatarText, { color: '#006947' }]}>AM</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <View style={styles.nameRollRow}>
-                  <Text style={styles.studentName}>Arjun Mehta</Text>
-                  <Text style={styles.studentRoll}>(CS-24-008)</Text>
+                  <TouchableOpacity
+                    style={[
+                      styles.studentBtnEscalate,
+                      {
+                        backgroundColor: t.indigoSoftBg,
+                        borderWidth: isDark ? 1 : 0,
+                        borderColor: t.indigoSoftBorder,
+                      },
+                    ]}
+                    onPress={() =>
+                      Alert.alert(
+                        'Flagged to Class Teacher',
+                        `${student.name} (${stat.pct}% in ${activeSubject.code}) escalated to ${student.year} Class Teacher for parent follow-up.`
+                      )
+                    }
+                  >
+                    <Feather name="flag" size={13} color={t.indigoText} />
+                    <Text style={[styles.studentBtnEscalateText, { color: t.indigoText }]}>
+                      Flag Class Teacher
+                    </Text>
+                  </TouchableOpacity>
                 </View>
-                <Text style={styles.studentStats}>
-                  <Text style={styles.pctRed}>73.1%</Text> • Missed 11/41 classes
-                </Text>
               </View>
-            </View>
-            <View style={styles.borderlinePill}>
-              <View style={[styles.dotSmall, { backgroundColor: '#F59E0B' }]} />
-              <Text style={styles.borderlinePillText}>Borderline Warning</Text>
-            </View>
-          </View>
+            );
+          })
+        )}
 
-          <View style={styles.deficitBox}>
-            <View style={styles.deficitLeft}>
-              <Feather name="trending-up" size={15} color="#006947" />
-              <Text style={styles.deficitText}>
-                Needs <Text style={styles.deficitBoldDark}>2 classes</Text> to reach safe 75%
-              </Text>
-            </View>
-            <Text style={styles.deficitVal}>Deficit: -1.9%</Text>
-          </View>
-
-          <View style={styles.studentActionRow}>
-            <TouchableOpacity
-              style={styles.studentBtnNeutral}
-              onPress={() => Alert.alert('Notified', 'Reminder sent to Arjun Mehta.')}
-            >
-              <Feather name="message-square" size={14} color="#006947" />
-              <Text style={styles.studentBtnNeutralText}>Notify Student</Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.studentBtnNeutral}
-              onPress={() => Alert.alert('Log History', 'Arjun Mehta attended 30 of 41 lectures.')}
-            >
-              <Feather name="clock" size={14} color="#3D4A42" />
-              <Text style={styles.studentBtnMutedText}>Log History</Text>
-            </TouchableOpacity>
-          </View>
-        </View>
-
-        {/* ==================== MANUAL LEDGER OVERRIDE ==================== */}
-        <View style={styles.ledgerCard}>
-          <View style={styles.ledgerHeader}>
+        {/* ==================== MANUAL LEDGER OVERRIDE (SELECTED SUBJECT) ==================== */}
+        <View style={[styles.ledgerCard, { backgroundColor: t.cardBg, borderColor: t.cardBorder }]}>
+          <View style={[styles.ledgerHeader, { borderBottomColor: t.divider }]}>
             <View>
-              <Text style={styles.ledgerKicker}>MANUAL LEDGER OVERRIDE</Text>
+              <Text style={[styles.ledgerKicker, { color: t.textMuted }]}>
+                MANUAL LEDGER OVERRIDE
+              </Text>
               <View style={styles.ledgerTitleRow}>
-                <Text style={styles.ledgerTitle}>Today's Lecture (10:30 AM)</Text>
-                <Feather name="calendar" size={15} color="#006947" />
+                <Text style={[styles.ledgerTitle, { color: t.textPrimary }]}>
+                  {activeSubject.shortName} • {activeSubject.year}
+                </Text>
+                <Feather name="edit-2" size={14} color={t.brandText} />
               </View>
             </View>
-            <View style={styles.liveSessionPill}>
-              <Text style={styles.liveSessionText}>Live Session</Text>
+            <View
+              style={[
+                styles.liveSessionPill,
+                {
+                  backgroundColor: isDark ? t.brandSoftBg : 'rgba(130, 249, 193, 0.45)',
+                  borderWidth: isDark ? 1 : 0,
+                  borderColor: t.brandSoftBorder,
+                },
+              ]}
+            >
+              <Text style={[styles.liveSessionText, { color: t.brandText }]}>
+                {presentSessionCount}/{subjectStudents.length} Present
+              </Text>
             </View>
           </View>
 
           {/* Search Input */}
-          <View style={styles.searchBox}>
-            <Feather name="search" size={17} color="#6D7A72" />
+          <View
+            style={[
+              styles.searchBox,
+              { backgroundColor: t.inputBg, borderColor: t.inputBorder },
+            ]}
+          >
+            <Feather name="search" size={16} color={t.textMuted} />
             <TextInput
-              style={styles.searchInput}
-              placeholder="Search student by roll no or name..."
-              placeholderTextColor="#6D7A72"
+              style={[styles.searchInput, { color: t.textPrimary }]}
+              placeholder={`Search ${activeSubject.year} student by name or roll...`}
+              placeholderTextColor={t.textMuted}
               value={searchQuery}
               onChangeText={setSearchQuery}
             />
           </View>
 
-          {/* Filter Chips */}
+          {/* Status Filter Chips */}
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
@@ -473,19 +667,38 @@ export default function TeacherAttendanceLedgerScreen() {
           >
             {(
               [
-                { key: 'All', label: 'All (62)', dot: null },
-                { key: 'Absent', label: 'Absent (6)', dot: '#BA1A1A' },
-                { key: 'Present', label: 'Present (54)', dot: '#006947' },
-                { key: 'Late', label: 'Late (2)', dot: '#F59E0B' },
+                { key: 'All', label: `All (${subjectStudents.length})`, dot: null },
+                { key: 'Absent', label: `Absent (${absentSessionCount})`, dot: t.dangerText },
+                { key: 'Present', label: `Present (${presentSessionCount})`, dot: t.brandText },
+                { key: 'Late', label: `Late (${lateSessionCount})`, dot: t.warningSolid },
               ] as const
             ).map((chip) => {
               const active = statusFilter === chip.key;
+              const chipBg = active
+                ? chip.key === 'Absent'
+                  ? t.dangerSoftBg
+                  : t.brandSoftBg
+                : t.surfaceSoft;
+              const chipTextColor = active
+                ? chip.key === 'Absent'
+                  ? t.dangerText
+                  : t.brandText
+                : t.textSecondary;
+
               return (
                 <TouchableOpacity
                   key={chip.key}
                   style={[
                     styles.filterChip,
-                    active && (chip.key === 'Absent' ? styles.filterChipAbsentActive : styles.filterChipActive),
+                    {
+                      backgroundColor: chipBg,
+                      borderWidth: 1,
+                      borderColor: active
+                        ? chip.key === 'Absent'
+                          ? t.dangerSoftBorder
+                          : t.brandSoftBorder
+                        : t.surfaceSoftBorder,
+                    },
                   ]}
                   onPress={() => setStatusFilter(chip.key)}
                 >
@@ -493,7 +706,8 @@ export default function TeacherAttendanceLedgerScreen() {
                   <Text
                     style={[
                       styles.filterChipText,
-                      active && (chip.key === 'Absent' ? styles.filterChipAbsentText : styles.filterChipActiveText),
+                      { color: chipTextColor },
+                      active && { fontWeight: '800' },
                     ]}
                   >
                     {chip.label}
@@ -505,82 +719,148 @@ export default function TeacherAttendanceLedgerScreen() {
 
           {/* Roster Rows */}
           <View style={styles.rosterList}>
-            {filteredRoster.map((student) => (
-              <View key={student.id} style={styles.rosterRow}>
-                <View style={styles.rosterLeft}>
-                  <View style={styles.rollBox}>
-                    <Text style={styles.rollBoxText}>{student.rollShort}</Text>
-                  </View>
-                  <View>
-                    <Text style={styles.rosterName}>{student.name}</Text>
-                    <Text style={styles.rosterMeta}>
-                      {student.rollFull} • Current: {student.currentPct}
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.palGroup}>
-                  {(['P', 'A', 'L'] as AttendanceStatus[]).map((code) => {
-                    const selected = student.status === code;
-                    const activeBg =
-                      code === 'P' ? '#006947' : code === 'A' ? '#BA1A1A' : '#F59E0B';
-                    return (
-                      <TouchableOpacity
-                        key={code}
-                        style={[styles.palBtn, selected && { backgroundColor: activeBg }]}
-                        onPress={() => updateStatus(student.id, code)}
-                      >
-                        <Text style={[styles.palBtnText, selected && { color: '#FFFFFF' }]}>
-                          {code}
+            {filteredRoster.length === 0 ? (
+              <Text style={[styles.emptyRosterText, { color: t.textMuted }]}>
+                No students match this filter.
+              </Text>
+            ) : (
+              filteredRoster.map(({ student, stat, status }) => (
+                <View
+                  key={student.id}
+                  style={[
+                    styles.rosterRow,
+                    { backgroundColor: t.surfaceSoft, borderColor: t.surfaceSoftBorder },
+                  ]}
+                >
+                  <View style={styles.rosterLeft}>
+                    <View
+                      style={[
+                        styles.rollBox,
+                        { backgroundColor: t.cardBg, borderColor: t.cardBorder, borderWidth: 1 },
+                      ]}
+                    >
+                      <Text style={[styles.rollBoxText, { color: t.textPrimary }]}>
+                        {student.rollShort}
+                      </Text>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Text style={[styles.rosterName, { color: t.textPrimary }]} numberOfLines={1}>
+                        {student.name}
+                      </Text>
+                      <Text style={[styles.rosterMeta, { color: t.textMuted }]}>
+                        {student.rollNo} • {activeSubject.code}:{' '}
+                        <Text
+                          style={{
+                            color: stat.pct < 75 ? t.dangerText : t.brandText,
+                            fontWeight: '700',
+                          }}
+                        >
+                          {stat.pct}%
                         </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View
+                    style={[
+                      styles.palGroup,
+                      { backgroundColor: t.cardBg, borderColor: t.cardBorder, borderWidth: 1 },
+                    ]}
+                  >
+                    {(['P', 'A', 'L'] as AttendanceStatus[]).map((code) => {
+                      const selected = status === code;
+                      const activeBg =
+                        code === 'P'
+                          ? t.brandSolid
+                          : code === 'A'
+                          ? t.dangerSolid
+                          : t.warningSolid;
+                      return (
+                        <TouchableOpacity
+                          key={code}
+                          style={[styles.palBtn, selected && { backgroundColor: activeBg }]}
+                          onPress={() => updateStatus(student.id, code)}
+                        >
+                          <Text
+                            style={[
+                              styles.palBtnText,
+                              { color: selected ? '#FFFFFF' : t.textSecondary },
+                            ]}
+                          >
+                            {code}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
                 </View>
-              </View>
-            ))}
+              ))
+            )}
           </View>
 
           {/* Bulk Action Bar */}
           <View style={styles.ledgerActions}>
-            <TouchableOpacity style={styles.markRemainingBtn} onPress={handleMarkRemainingPresent}>
-              <Feather name="check-circle" size={15} color="#0B1C30" />
-              <Text style={styles.markRemainingText}>Mark Remaining Present</Text>
+            <TouchableOpacity
+              style={[
+                styles.markRemainingBtn,
+                { backgroundColor: t.surfaceSoft, borderColor: t.surfaceSoftBorder, borderWidth: 1 },
+              ]}
+              onPress={handleMarkRemainingPresent}
+            >
+              <Feather name="check-circle" size={15} color={t.textPrimary} />
+              <Text style={[styles.markRemainingText, { color: t.textPrimary }]}>
+                Mark Remaining Present
+              </Text>
             </TouchableOpacity>
-            <TouchableOpacity style={styles.saveLedgerBtn} onPress={handleSaveLedger}>
+            <TouchableOpacity
+              style={[styles.saveLedgerBtn, { backgroundColor: t.brandSolid }]}
+              onPress={handleSaveLedger}
+            >
               <Feather name="save" size={15} color="#FFFFFF" />
-              <Text style={styles.saveLedgerText}>Save Ledger</Text>
+              <Text style={styles.saveLedgerText}>Save</Text>
             </TouchableOpacity>
           </View>
         </View>
 
-        {/* ==================== CALENDAR PATTERN CARD ==================== */}
-        <View style={styles.calendarCard}>
+        {/* ==================== SUBJECT ATTENDANCE PATTERN ==================== */}
+        <View style={[styles.calendarCard, { backgroundColor: t.cardBg, borderColor: t.cardBorder }]}>
           <View style={styles.calendarHeader}>
             <View style={styles.calendarTitleGroup}>
-              <Feather name="calendar" size={17} color="#006947" />
-              <Text style={styles.calendarTitle}>October 2024 Attendance Pattern</Text>
+              <Feather name="calendar" size={16} color={t.brandText} />
+              <Text style={[styles.calendarTitle, { color: t.textPrimary }]}>
+                {activeSubject.code} Weekly Turnout Pattern
+              </Text>
             </View>
-            <Text style={styles.calendarSub}>Section B</Text>
+            <Text style={[styles.calendarSub, { color: t.textMuted }]}>
+              {activeSubject.year}
+            </Text>
           </View>
 
           <View style={styles.calendarGrid}>
             {CALENDAR_DAYS.map((item) => (
               <View key={item.date} style={styles.calendarCol}>
-                <Text style={styles.calendarDayLabel}>{item.day}</Text>
+                <Text style={[styles.calendarDayLabel, { color: t.textMuted }]}>{item.day}</Text>
                 <View
                   style={[
                     styles.calendarDateBox,
-                    item.type === 'regular' && { backgroundColor: '#006947' },
-                    item.type === 'low' && { backgroundColor: '#BA1A1A' },
-                    item.type === 'today' && styles.calendarTodayBox,
-                    item.type === 'off' && { backgroundColor: '#E5EEFF' },
+                    item.type === 'regular' && { backgroundColor: t.brandSolid },
+                    item.type === 'low' && { backgroundColor: t.dangerSolid },
+                    item.type === 'today' && {
+                      backgroundColor: t.brandSolid,
+                      borderWidth: 2,
+                      borderColor: t.brandMint,
+                    },
+                    item.type === 'off' && {
+                      backgroundColor: t.surfaceSoft,
+                      borderWidth: isDark ? 1 : 0,
+                      borderColor: t.surfaceSoftBorder,
+                    },
                   ]}
                 >
                   <Text
                     style={[
                       styles.calendarDateText,
-                      item.type === 'off' ? { color: '#6D7A72' } : { color: '#FFFFFF' },
+                      item.type === 'off' ? { color: t.textMuted } : { color: '#FFFFFF' },
                     ]}
                   >
                     {item.date}
@@ -590,75 +870,32 @@ export default function TeacherAttendanceLedgerScreen() {
             ))}
           </View>
 
-          <View style={styles.calendarLegend}>
+          <View style={[styles.calendarLegend, { borderTopColor: t.divider }]}>
             <View style={styles.legendItem}>
-              <View style={[styles.dotSmall, { backgroundColor: '#006947' }]} />
-              <Text style={styles.legendText}>85%+ Regular</Text>
+              <View style={[styles.dotSmall, { backgroundColor: t.brandSolid }]} />
+              <Text style={[styles.legendText, { color: t.textMuted }]}>85%+ Regular</Text>
             </View>
             <View style={styles.legendItem}>
-              <View style={[styles.dotSmall, { backgroundColor: '#BA1A1A' }]} />
-              <Text style={styles.legendText}>Low Turnout Class</Text>
+              <View style={[styles.dotSmall, { backgroundColor: t.dangerSolid }]} />
+              <Text style={[styles.legendText, { color: t.textMuted }]}>Low Turnout</Text>
             </View>
             <View style={styles.legendItem}>
-              <View style={[styles.dotSmall, { backgroundColor: '#E5EEFF' }]} />
-              <Text style={styles.legendText}>Holiday/Off</Text>
+              <View style={[styles.dotSmall, { backgroundColor: t.surfaceSoftBorder }]} />
+              <Text style={[styles.legendText, { color: t.textMuted }]}>No Class</Text>
             </View>
           </View>
         </View>
       </ScrollView>
 
-      {/* ==================== FLOATING ACTION BUTTON ==================== */}
-      <TouchableOpacity
-        activeOpacity={0.88}
-        style={styles.fab}
-        onPress={() => router.replace('/teacher')}
-      >
-        <MaterialCommunityIcons name="qrcode-scan" size={24} color="#FFFFFF" />
-      </TouchableOpacity>
-
       {/* ==================== BOTTOM NAVIGATION BAR ==================== */}
-      <View style={styles.bottomNav}>
-        <TouchableOpacity style={styles.navItem} onPress={() => router.replace('/teacher')}>
-          <Feather name="calendar" size={22} color="#3D4A42" />
-          <Text style={styles.navLabel}>Schedule</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity style={styles.navItem}>
-          <View style={styles.navActivePill}>
-            <MaterialCommunityIcons name="qrcode-scan" size={20} color="#006947" />
-          </View>
-          <Text style={styles.navLabelActive}>Attendance</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.navItem}
-          onPress={() => router.replace('/teacher/courses')}
-        >
-          <Feather name="book-open" size={22} color="#3D4A42" />
-          <Text style={styles.navLabel}>Courses</Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={styles.navItem}
-          onPress={() => router.replace('/teacher/chat')}
-        >
-          <View>
-            <Feather name="message-square" size={22} color="#3D4A42" />
-            <View style={styles.chatUnreadDot} />
-          </View>
-          <Text style={styles.navLabel}>Faculty Chat</Text>
-        </TouchableOpacity>
-      </View>
+      <TeacherBottomNav activeTab="attendance" isClassTeacher={teacher.isClassTeacher} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#F8F9FF' },
-
-  // Header
+  root: { flex: 1 },
   header: {
-    backgroundColor: '#F8F9FF',
     paddingTop: 46,
     paddingHorizontal: 20,
     paddingBottom: 12,
@@ -666,83 +903,68 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(226, 232, 240, 0.7)',
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   avatarCircle: {
     width: 40,
     height: 40,
     borderRadius: 20,
-    backgroundColor: '#00855B',
     borderWidth: 2,
-    borderColor: 'rgba(0, 105, 71, 0.2)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarText: { fontSize: 15, fontWeight: '800', color: '#F5FFF6' },
-  portalKicker: { fontSize: 10, fontWeight: '700', color: '#6D7A72', letterSpacing: 0.8 },
-  portalTitle: { fontSize: 18, fontWeight: '700', color: '#0B1C30' },
-  tuneBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#EFF4FF',
-  },
-
-  scrollContent: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 120, gap: 14 },
-
-  // Breadcrumb & Heading
-  breadcrumbRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  batchPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#E5EEFF',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  pulseDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#006947' },
-  batchPillText: { fontSize: 11, fontWeight: '600', color: '#3D4A42' },
-  batchPipe: { fontSize: 11, color: '#6D7A72' },
-  batchCount: { fontSize: 11, fontWeight: '800', color: '#0B1C30' },
-  syncRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  syncText: { fontSize: 11, fontWeight: '600', color: '#6D7A72' },
-
-  titleBlock: { marginTop: 2 },
-  pageTitle: { fontSize: 23, fontWeight: '800', color: '#0B1C30', letterSpacing: -0.4 },
-  pageSubtitle: { fontSize: 12, color: '#3D4A42', marginTop: 2 },
-
-  subjectStrip: { gap: 8, paddingVertical: 4 },
-  subjectChip: {
+  portalKicker: { fontSize: 10, fontWeight: '700', letterSpacing: 0.8 },
+  portalTitle: { fontSize: 18, fontWeight: '700' },
+  classHubPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    paddingHorizontal: 14,
-    paddingVertical: 8,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
     borderRadius: 999,
-    backgroundColor: '#FFFFFF',
-    borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.6)',
   },
-  subjectChipActive: { backgroundColor: '#006947', borderColor: '#006947' },
-  subjectChipText: { fontSize: 12, fontWeight: '600', color: '#3D4A42' },
-  subjectChipTextActive: { color: '#FFFFFF', fontWeight: '700' },
+  classHubPillText: { fontSize: 11, fontWeight: '800' },
 
-  // Hero Bento
+  scrollContent: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 115, gap: 14 },
+
+  titleBlock: { gap: 2 },
+  pageTitle: { fontSize: 23, fontWeight: '800', letterSpacing: -0.4 },
+  pageSubtitle: { fontSize: 12 },
+
+  filterGroup: { gap: 6 },
+  filterKicker: { fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
+  horizontalStrip: { gap: 8, paddingVertical: 2 },
+  yearChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  yearChipText: { fontSize: 12, fontWeight: '700' },
+
+  subjectChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 7,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: 14,
+    borderWidth: 1,
+  },
+  subjectChipText: { fontSize: 12, fontWeight: '700' },
+  subjectYearTag: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
+  subjectYearTagText: { fontSize: 10, fontWeight: '800' },
+
   heroCard: {
-    backgroundColor: '#006947',
     borderRadius: 24,
-    padding: 20,
+    padding: 18,
     overflow: 'hidden',
     position: 'relative',
     shadowColor: '#006947',
     shadowOffset: { width: 0, height: 8 },
     shadowOpacity: 0.2,
     shadowRadius: 16,
-    elevation: 5,
   },
   heroGlow: {
     position: 'absolute',
@@ -751,24 +973,27 @@ const styles = StyleSheet.create({
     width: 120,
     height: 120,
     borderRadius: 60,
-    backgroundColor: 'rgba(255,255,255,0.1)',
+    backgroundColor: 'rgba(255,255,255,0.08)',
   },
-  heroTopRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
-  heroLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  heroKicker: { fontSize: 10, fontWeight: '800', color: '#82F9C1', letterSpacing: 0.7 },
-  heroTrendPill: {
+  heroTopRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    backgroundColor: 'rgba(255,255,255,0.2)',
+    justifyContent: 'space-between',
+    marginBottom: 6,
+  },
+  heroLabelRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  heroKicker: { fontSize: 10, fontWeight: '800', color: '#82F9C1', letterSpacing: 0.7 },
+  heroHallPill: {
+    backgroundColor: 'rgba(255,255,255,0.18)',
     paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 999,
   },
-  heroTrendText: { fontSize: 10, fontWeight: '700', color: '#FFFFFF' },
+  heroHallText: { fontSize: 10, fontWeight: '700', color: '#FFFFFF' },
+  heroSubjectName: { fontSize: 17, fontWeight: '800', color: '#FFFFFF', marginBottom: 8 },
   heroMainRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  heroPercent: { fontSize: 38, fontWeight: '800', color: '#FFFFFF', letterSpacing: -1 },
-  heroPercentSym: { fontSize: 22, fontWeight: '700', color: '#82F9C1' },
+  heroPercent: { fontSize: 36, fontWeight: '800', color: '#FFFFFF', letterSpacing: -1 },
+  heroPercentSym: { fontSize: 20, fontWeight: '700', color: '#82F9C1' },
   heroSubLabel: { fontSize: 12, fontWeight: '600', color: 'rgba(245, 255, 246, 0.9)', marginTop: 2 },
   miniDonut: {
     width: 54,
@@ -782,7 +1007,7 @@ const styles = StyleSheet.create({
   },
   miniDonutText: { fontSize: 12, fontWeight: '800', color: '#82F9C1' },
   heroDividerRow: {
-    marginTop: 16,
+    marginTop: 14,
     paddingTop: 12,
     borderTopWidth: 1,
     borderTopColor: 'rgba(255,255,255,0.18)',
@@ -795,164 +1020,81 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.18)',
   },
   heroStatLabel: { fontSize: 10, color: '#65DCA7', fontWeight: '600' },
-  heroStatValue: { fontSize: 14, color: '#FFFFFF', fontWeight: '800', marginTop: 2 },
+  heroStatValue: { fontSize: 13, color: '#FFFFFF', fontWeight: '800', marginTop: 2 },
 
-  bentoRow: { flexDirection: 'row', gap: 10 },
-  bentoLeftCard: {
-    flex: 5,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.5)',
+  sectionHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
+    marginTop: 2,
   },
-  bentoRightCard: {
-    flex: 7,
-    backgroundColor: 'rgba(255, 218, 214, 0.6)',
-    borderRadius: 18,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(186, 26, 26, 0.2)',
-    justifyContent: 'space-between',
-  },
-  bentoCardTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  bentoIconGreen: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: '#E5EEFF',
+  sectionTitleGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  sectionHeading: { fontSize: 16, fontWeight: '800' },
+  countBadge: {
+    minWidth: 22,
+    height: 22,
+    paddingHorizontal: 6,
+    borderRadius: 11,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  bentoIconRed: {
-    width: 32,
-    height: 32,
-    borderRadius: 10,
-    backgroundColor: 'rgba(186, 26, 26, 0.14)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  bentoCornerText: { fontSize: 11, color: '#6D7A72', fontWeight: '600' },
-  bentoBigNum: { fontSize: 22, fontWeight: '800', color: '#0B1C30' },
-  bentoSubText: { fontSize: 11, color: '#3D4A42', marginTop: 2 },
-  urgentPill: { backgroundColor: '#BA1A1A', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 },
-  urgentPillText: { fontSize: 9, fontWeight: '800', color: '#FFFFFF', letterSpacing: 0.5 },
-  shortageNumRow: { flexDirection: 'row', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' },
-  shortageBigNum: { fontSize: 20, fontWeight: '800', color: '#93000A' },
-  shortageCutoff: { fontSize: 11, fontWeight: '700', color: '#BA1A1A' },
-  shortageSubText: { fontSize: 11, color: 'rgba(147, 0, 10, 0.85)', marginTop: 2 },
+  countBadgeText: { fontSize: 11, fontWeight: '800', color: '#FFFFFF' },
+  cutoffTag: { fontSize: 11, fontWeight: '600' },
 
-  // Alert Banner
-  alertBannerCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 22,
+  emptySafeCard: {
+    borderRadius: 16,
     padding: 16,
     borderWidth: 1,
-    borderColor: 'rgba(186, 26, 26, 0.22)',
-  },
-  alertBannerTop: { flexDirection: 'row', gap: 12 },
-  alertIconBox: {
-    width: 40,
-    height: 40,
-    borderRadius: 14,
-    backgroundColor: 'rgba(186, 26, 26, 0.1)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  alertTitleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  alertTitle: { fontSize: 15, fontWeight: '700', color: '#0B1C30' },
-  ruleBadge: { backgroundColor: 'rgba(186, 26, 26, 0.1)', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
-  ruleBadgeText: { fontSize: 10, fontWeight: '800', color: '#BA1A1A' },
-  alertDesc: { fontSize: 12, color: '#3D4A42', marginTop: 4, lineHeight: 17 },
-  masterWarnBtn: {
-    marginTop: 14,
-    height: 46,
-    borderRadius: 12,
-    backgroundColor: '#BA1A1A',
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'center',
+    gap: 10,
+  },
+  emptySafeText: { fontSize: 13, fontWeight: '600', flex: 1 },
+
+  studentCard: { borderRadius: 18, padding: 15, borderWidth: 1 },
+  studentCardTop: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
     gap: 8,
   },
-  masterWarnBtnText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
-
-  // At-Risk Section
-  sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 4 },
-  sectionTitleGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  sectionHeading: { fontSize: 17, fontWeight: '700', color: '#0B1C30' },
-  redCountCircle: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    backgroundColor: '#BA1A1A',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  redCountText: { fontSize: 11, fontWeight: '800', color: '#FFFFFF' },
-  viewAllLink: { fontSize: 12, fontWeight: '700', color: '#006947' },
-
-  studentCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 15,
-    borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.6)',
-  },
-  studentCardTop: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 8 },
   studentIdentity: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
   studentAvatar: { width: 42, height: 42, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
-  studentAvatarText: { fontSize: 15, fontWeight: '800' },
+  studentAvatarText: { fontSize: 14, fontWeight: '800' },
   nameRollRow: { flexDirection: 'row', alignItems: 'center', gap: 4, flexWrap: 'wrap' },
-  studentName: { fontSize: 15, fontWeight: '700', color: '#0B1C30' },
-  studentRoll: { fontSize: 11, color: '#6D7A72' },
-  studentStats: { fontSize: 12, color: '#3D4A42', marginTop: 2 },
-  pctRed: { color: '#BA1A1A', fontWeight: '800' },
-  criticalPill: {
+  studentName: { fontSize: 15, fontWeight: '700' },
+  studentRoll: { fontSize: 11 },
+  studentStats: { fontSize: 12, marginTop: 2 },
+  pctRed: { fontWeight: '800' },
+  riskPill: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
-    backgroundColor: '#FFDAD6',
     paddingHorizontal: 9,
     paddingVertical: 4,
     borderRadius: 999,
   },
-  criticalPillText: { fontSize: 10, fontWeight: '800', color: '#93000A' },
-  borderlinePill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    backgroundColor: '#E5EEFF',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  borderlinePillText: { fontSize: 10, fontWeight: '700', color: '#3D4A42' },
+  riskPillText: { fontSize: 10, fontWeight: '800' },
   dotSmall: { width: 6, height: 6, borderRadius: 3 },
 
   deficitBox: {
     marginTop: 12,
-    backgroundColor: '#EFF4FF',
     borderRadius: 12,
     padding: 10,
     borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.4)',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
   deficitLeft: { flexDirection: 'row', alignItems: 'center', gap: 6, flex: 1 },
-  deficitText: { fontSize: 11, color: '#0B1C30', flex: 1 },
-  deficitBoldRed: { color: '#BA1A1A', fontWeight: '800' },
-  deficitBoldDark: { color: '#0B1C30', fontWeight: '800' },
-  deficitVal: { fontSize: 10, fontWeight: '700', color: '#6D7A72' },
+  deficitText: { fontSize: 11, flex: 1 },
+  deficitVal: { fontSize: 11, fontWeight: '800' },
 
   studentActionRow: {
     marginTop: 12,
     paddingTop: 10,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(188, 202, 192, 0.35)',
     flexDirection: 'row',
     gap: 8,
   },
@@ -960,65 +1102,46 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 36,
     borderRadius: 10,
-    backgroundColor: '#E5EEFF',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
-  studentBtnNeutralText: { fontSize: 12, fontWeight: '700', color: '#0B1C30' },
-  studentBtnMutedText: { fontSize: 12, fontWeight: '700', color: '#3D4A42' },
-  studentBtnDanger: {
+  studentBtnNeutralText: { fontSize: 12, fontWeight: '700' },
+  studentBtnEscalate: {
     flex: 1,
     height: 36,
     borderRadius: 10,
-    backgroundColor: 'rgba(186, 26, 26, 0.1)',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
-  studentBtnDangerText: { fontSize: 12, fontWeight: '700', color: '#BA1A1A' },
+  studentBtnEscalateText: { fontSize: 12, fontWeight: '700' },
 
-  // Manual Ledger
-  ledgerCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 22,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.6)',
-    gap: 12,
-  },
+  ledgerCard: { borderRadius: 22, padding: 16, borderWidth: 1, gap: 12 },
   ledgerHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingBottom: 10,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(188, 202, 192, 0.4)',
   },
-  ledgerKicker: { fontSize: 10, fontWeight: '700', color: '#6D7A72', letterSpacing: 0.7 },
+  ledgerKicker: { fontSize: 10, fontWeight: '700', letterSpacing: 0.7 },
   ledgerTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: 2 },
-  ledgerTitle: { fontSize: 15, fontWeight: '700', color: '#0B1C30' },
-  liveSessionPill: {
-    backgroundColor: 'rgba(130, 249, 193, 0.45)',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 999,
-  },
-  liveSessionText: { fontSize: 11, fontWeight: '800', color: '#005236' },
+  ledgerTitle: { fontSize: 15, fontWeight: '700' },
+  liveSessionPill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
+  liveSessionText: { fontSize: 11, fontWeight: '800' },
   searchBox: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#EFF4FF',
     borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.4)',
     borderRadius: 12,
     paddingHorizontal: 12,
-    height: 44,
+    height: 42,
     gap: 8,
   },
-  searchInput: { flex: 1, fontSize: 13, color: '#0B1C30' },
+  searchInput: { flex: 1, fontSize: 13 },
   filterStrip: { gap: 8 },
   filterChip: {
     flexDirection: 'row',
@@ -1027,70 +1150,44 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     paddingVertical: 6,
     borderRadius: 999,
-    backgroundColor: '#EFF4FF',
   },
-  filterChipActive: { backgroundColor: '#E5EEFF' },
-  filterChipAbsentActive: { backgroundColor: '#FFDAD6' },
-  filterChipText: { fontSize: 11, fontWeight: '600', color: '#3D4A42' },
-  filterChipActiveText: { color: '#0B1C30', fontWeight: '800' },
-  filterChipAbsentText: { color: '#93000A', fontWeight: '800' },
+  filterChipText: { fontSize: 11, fontWeight: '600' },
 
   rosterList: { gap: 8 },
+  emptyRosterText: { fontSize: 12, textAlign: 'center', paddingVertical: 14 },
   rosterRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#F8F9FF',
     borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.35)',
     borderRadius: 12,
     padding: 10,
+    gap: 8,
   },
   rosterLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
-  rollBox: {
-    width: 32,
-    height: 32,
-    borderRadius: 8,
-    backgroundColor: '#E5EEFF',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  rollBoxText: { fontSize: 12, fontWeight: '800', color: '#0B1C30' },
-  rosterName: { fontSize: 13, fontWeight: '700', color: '#0B1C30' },
-  rosterMeta: { fontSize: 11, color: '#6D7A72', marginTop: 1 },
-  palGroup: {
-    flexDirection: 'row',
-    backgroundColor: '#E5EEFF',
-    borderRadius: 8,
-    padding: 3,
-    gap: 3,
-  },
-  palBtn: {
-    width: 28,
-    height: 28,
-    borderRadius: 6,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  palBtnText: { fontSize: 11, fontWeight: '800', color: '#3D4A42' },
+  rollBox: { width: 32, height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  rollBoxText: { fontSize: 12, fontWeight: '800' },
+  rosterName: { fontSize: 13, fontWeight: '700' },
+  rosterMeta: { fontSize: 11, marginTop: 1 },
+  palGroup: { flexDirection: 'row', borderRadius: 8, padding: 3, gap: 3 },
+  palBtn: { width: 28, height: 28, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
+  palBtnText: { fontSize: 11, fontWeight: '800' },
 
   ledgerActions: { flexDirection: 'row', gap: 8, marginTop: 4 },
   markRemainingBtn: {
     flex: 1,
     height: 44,
     borderRadius: 12,
-    backgroundColor: '#E5EEFF',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
-  markRemainingText: { fontSize: 12, fontWeight: '700', color: '#0B1C30' },
+  markRemainingText: { fontSize: 12, fontWeight: '700' },
   saveLedgerBtn: {
     height: 44,
-    paddingHorizontal: 18,
+    paddingHorizontal: 20,
     borderRadius: 12,
-    backgroundColor: '#006947',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -1098,92 +1195,28 @@ const styles = StyleSheet.create({
   },
   saveLedgerText: { fontSize: 12, fontWeight: '800', color: '#FFFFFF' },
 
-  // Calendar Pattern Card
-  calendarCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 22,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.6)',
+  calendarCard: { borderRadius: 22, padding: 16, borderWidth: 1 },
+  calendarHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    marginBottom: 12,
   },
-  calendarHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginBottom: 12 },
   calendarTitleGroup: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  calendarTitle: { fontSize: 14, fontWeight: '700', color: '#0B1C30' },
-  calendarSub: { fontSize: 11, color: '#6D7A72', fontWeight: '600' },
+  calendarTitle: { fontSize: 14, fontWeight: '700' },
+  calendarSub: { fontSize: 11, fontWeight: '600' },
   calendarGrid: { flexDirection: 'row', gap: 6 },
   calendarCol: { flex: 1, alignItems: 'center', gap: 6 },
-  calendarDayLabel: { fontSize: 10, fontWeight: '800', color: '#6D7A72' },
+  calendarDayLabel: { fontSize: 10, fontWeight: '800' },
   calendarDateBox: { width: '100%', height: 32, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
-  calendarTodayBox: {
-    backgroundColor: '#006947',
-    borderWidth: 2,
-    borderColor: '#82F9C1',
-  },
   calendarDateText: { fontSize: 11, fontWeight: '800' },
   calendarLegend: {
     marginTop: 12,
     paddingTop: 10,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(188, 202, 192, 0.35)',
     flexDirection: 'row',
     justifyContent: 'space-between',
   },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  legendText: { fontSize: 10, color: '#6D7A72', fontWeight: '600' },
-
-  // FAB
-  fab: {
-    position: 'absolute',
-    bottom: 84,
-    right: 20,
-    width: 54,
-    height: 54,
-    borderRadius: 27,
-    backgroundColor: '#4B41E1',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#4B41E1',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.35,
-    shadowRadius: 14,
-    elevation: 6,
-  },
-
-  // Bottom Nav
-  bottomNav: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.96)',
-    paddingTop: 10,
-    paddingBottom: 22,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(226, 232, 240, 0.8)',
-  },
-  navItem: { alignItems: 'center', justifyContent: 'center', gap: 3 },
-  navActivePill: {
-    width: 40,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: 'rgba(130, 249, 193, 0.5)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  navLabel: { fontSize: 11, fontWeight: '500', color: '#3D4A42' },
-  navLabelActive: { fontSize: 11, fontWeight: '700', color: '#006947' },
-  chatUnreadDot: {
-    position: 'absolute',
-    top: -1,
-    right: -3,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#BA1A1A',
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
-  },
+  legendText: { fontSize: 10, fontWeight: '600' },
 });

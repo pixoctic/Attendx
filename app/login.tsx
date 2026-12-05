@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import {
   View,
   Text,
@@ -9,12 +9,24 @@ import {
   Platform,
   ScrollView,
   Alert,
+  StatusBar,
 } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
+import { useTheme, getColors } from '../lib/ThemeContext';
+import { getDeviceId } from '../lib/deviceId';
 
 export default function LoginScreen() {
+  const { isDark } = useTheme();
+  const colors = getColors(isDark);
+
+  useEffect(() => {
+    if (Platform.OS === 'android') {
+      StatusBar.setBackgroundColor(colors.bg);
+      StatusBar.setBarStyle(isDark ? 'light-content' : 'dark-content');
+    }
+  }, [isDark, colors.bg]);
   // Form State
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -55,6 +67,7 @@ export default function LoginScreen() {
   };
 
   const createStudentDummyProfile = async () => {
+    const deviceUUID = await getDeviceId();
     const studentProfile = {
       photoUri: null,
       fullName: 'Alex Johnson',
@@ -68,7 +81,7 @@ export default function LoginScreen() {
       address: '123 College Street, University District, Tech City - 560001',
       bloodGroup: 'B+',
       gmail: 'alex@student.edu',
-      deviceUUID: 'UUID-AND-99A1',
+      deviceUUID,
     };
     try {
       await SecureStore.setItemAsync('student_userId', 'CS-2024-88');
@@ -79,6 +92,7 @@ export default function LoginScreen() {
   };
 
   const createStaffDummyProfile = async () => {
+    const deviceUUID = await getDeviceId();
     const staffProfile = {
       photoUri: null,
       fullName: 'Prof. Dr. Henderson',
@@ -92,7 +106,7 @@ export default function LoginScreen() {
       subjectYear3: 'Computer Networks',
       qualification: 'Ph.D. Computer Science, M.Tech CSE',
       gmail: 'henderson@faculty.edu',
-      deviceUUID: 'UUID-AND-99A1',
+      deviceUUID,
     };
     try {
       await SecureStore.setItemAsync('staff_staffId', 'FAC-104');
@@ -104,50 +118,50 @@ export default function LoginScreen() {
 
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[styles.container, { backgroundColor: colors.bg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[styles.scrollContent, { backgroundColor: colors.bg }]}
         showsVerticalScrollIndicator={false}
       >
         {/* Top Brand Header */}
         <View style={styles.brandHeader}>
-          <View style={styles.logoBox}>
-            <MaterialCommunityIcons name="qrcode-scan" size={28} color="#FFFFFF" />
+          <View style={[styles.logoBox, { backgroundColor: isDark ? '#000000' : '#0F172A', elevation: isDark ? 0 : 4, shadowColor: colors.shadow }]}>
+            <MaterialCommunityIcons name="qrcode-scan" size={28} color={isDark ? colors.accent : '#FFFFFF'} />
           </View>
           <View style={styles.brandTextGroup}>
             <View style={styles.brandTitleRow}>
-              <Text style={styles.brandTitle}>AttendX</Text>
-              <View style={styles.secureBadge}>
-                <Feather name="shield" size={10} color="#059669" />
-                <Text style={styles.secureBadgeText}>Encrypted</Text>
+              <Text style={[styles.brandTitle, { color: colors.textPrimary }]}>AttendX</Text>
+              <View style={[styles.secureBadge, { backgroundColor: isDark ? colors.successBg : '#ECFDF5', borderColor: isDark ? colors.successBorder : '#A7F3D0' }]}>
+                <Feather name="shield" size={10} color={isDark ? colors.successText : '#059669'} />
+                <Text style={[styles.secureBadgeText, { color: isDark ? colors.successText : '#059669' }]}>Encrypted</Text>
               </View>
             </View>
-            <Text style={styles.brandSubtitle}>
+            <Text style={[styles.brandSubtitle, { color: colors.textSecondary }]}>
               Unified Academic & Attendance Portal
             </Text>
           </View>
         </View>
 
         {/* Auth Form Card */}
-        <View style={styles.loginCard}>
-          <Text style={styles.cardHeading}>Sign In</Text>
-          <Text style={styles.cardSubheading}>
+        <View style={[styles.loginCard, { backgroundColor: colors.cardBg, borderColor: colors.cardBorder, elevation: isDark ? 0 : 3, shadowColor: colors.shadow }]}>
+          <Text style={[styles.cardHeading, { color: colors.textPrimary }]}>Sign In</Text>
+          <Text style={[styles.cardSubheading, { color: colors.textSecondary }]}>
             Enter your email to access your dashboard. Your role is assigned automatically.
           </Text>
 
           {/* === COMMON FIELDS (EMAIL & PASSWORD) === */}
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Email Address</Text>
-            <View style={styles.inputWrapper}>
-              <Feather name="mail" size={17} color="#64748B" />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Email Address</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="mail" size={17} color={colors.textMuted} />
               <TextInput
-                style={styles.textInput}
+                style={[styles.textInput, { color: colors.textPrimary }]}
                 value={email}
                 onChangeText={setEmail}
                 placeholder="alex@student.edu"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
                 autoCapitalize="none"
                 keyboardType="email-address"
               />
@@ -155,16 +169,16 @@ export default function LoginScreen() {
           </View>
 
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Password</Text>
-            <View style={styles.inputWrapper}>
-              <Feather name="lock" size={17} color="#64748B" />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Password</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="lock" size={17} color={colors.textMuted} />
               <TextInput
-                style={styles.textInput}
+                style={[styles.textInput, { color: colors.textPrimary }]}
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry
                 placeholder="••••••••"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
               />
             </View>
           </View>
@@ -172,7 +186,7 @@ export default function LoginScreen() {
           {/* Action Button */}
           <TouchableOpacity
             activeOpacity={0.88}
-            style={styles.signInBtn}
+            style={[styles.signInBtn, { backgroundColor: colors.accent }]}
             onPress={handleLogin}
           >
             <Text style={styles.signInBtnText}>Secure Sign In</Text>
@@ -184,23 +198,23 @@ export default function LoginScreen() {
             style={styles.toggleAuthBtn}
             onPress={() => router.push('/register-choice')}
           >
-            <Text style={styles.toggleAuthText}>
-              Don't have an account? Register
+            <Text style={[styles.toggleAuthText, { color: colors.accent }]}>
+              Don&apos;t have an account? Register
             </Text>
           </TouchableOpacity>
         </View>
 
         {/* Helper text for testing */}
-        <View style={styles.helperBox}>
-            <Text style={styles.helperTitle}>Demo Routing Guide:</Text>
-            <Text style={styles.helperText}>
-              • Type <Text style={styles.boldText}>alex@student.edu</Text> for Student Portal
+        <View style={[styles.helperBox, { backgroundColor: colors.chipBg, borderColor: colors.cardBorder }]}>
+            <Text style={[styles.helperTitle, { color: colors.textSecondary }]}>Demo Routing Guide:</Text>
+            <Text style={[styles.helperText, { color: colors.textMuted }]}>
+              • Type <Text style={[styles.boldText, { color: colors.textPrimary }]}>alex@student.edu</Text> for Student Portal
             </Text>
-            <Text style={styles.helperText}>
-              • Type <Text style={styles.boldText}>henderson@faculty.edu</Text> for Teacher Portal
+            <Text style={[styles.helperText, { color: colors.textMuted }]}>
+              • Type <Text style={[styles.boldText, { color: colors.textPrimary }]}>henderson@faculty.edu</Text> for Teacher Portal
             </Text>
-            <Text style={styles.helperText}>
-              • Type <Text style={styles.boldText}>root@admin.edu</Text> for Admin Portal
+            <Text style={[styles.helperText, { color: colors.textMuted }]}>
+              • Type <Text style={[styles.boldText, { color: colors.textPrimary }]}>root@admin.edu</Text> for Admin Portal
             </Text>
           </View>
       </ScrollView>

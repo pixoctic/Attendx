@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import {
   View,
   Text,
@@ -6,80 +7,91 @@ import {
   KeyboardAvoidingView,
   Platform,
   ScrollView,
+  StatusBar,
 } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import { router } from 'expo-router';
+import { useTheme, getColors } from '../lib/ThemeContext';
 
 export default function RegisterChoiceScreen() {
+  const { isDark } = useTheme();
+  const colors = getColors(isDark);
+
+  useEffect(() => {
+    if (Platform.OS === 'android') {
+      StatusBar.setBackgroundColor(colors.bg);
+      StatusBar.setBarStyle(isDark ? 'light-content' : 'dark-content');
+    }
+  }, [isDark, colors.bg]);
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[styles.container, { backgroundColor: colors.bg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[styles.scrollContent, { backgroundColor: colors.bg }]}
         showsVerticalScrollIndicator={false}
       >
         {/* Top Brand Header */}
         <View style={styles.brandHeader}>
-          <View style={styles.logoBox}>
-            <MaterialCommunityIcons name="account-plus" size={28} color="#FFFFFF" />
+          <View style={[styles.logoBox, { backgroundColor: isDark ? '#000000' : '#0F172A', elevation: isDark ? 0 : 4, shadowColor: colors.shadow }]}>
+            <MaterialCommunityIcons name="account-plus" size={28} color={isDark ? colors.accent : '#FFFFFF'} />
           </View>
           <View style={styles.brandTextGroup}>
             <View style={styles.brandTitleRow}>
-              <Text style={styles.brandTitle}>AttendX</Text>
-              <View style={styles.secureBadge}>
-                <Feather name="shield" size={10} color="#059669" />
-                <Text style={styles.secureBadgeText}>Encrypted</Text>
+              <Text style={[styles.brandTitle, { color: colors.textPrimary }]}>AttendX</Text>
+              <View style={[styles.secureBadge, { backgroundColor: isDark ? colors.successBg : '#ECFDF5', borderColor: isDark ? colors.successBorder : '#A7F3D0' }]}>
+                <Feather name="shield" size={10} color={isDark ? colors.successText : '#059669'} />
+                <Text style={[styles.secureBadgeText, { color: isDark ? colors.successText : '#059669' }]}>Encrypted</Text>
               </View>
             </View>
-            <Text style={styles.brandSubtitle}>
+            <Text style={[styles.brandSubtitle, { color: colors.textSecondary }]}>
               Register Your Account
             </Text>
           </View>
         </View>
 
         {/* Choice Cards */}
-        <View style={styles.loginCard}>
-          <Text style={styles.cardHeading}>Who are you registering for?</Text>
-          <Text style={styles.cardSubheading}>
+        <View style={[styles.loginCard, { backgroundColor: colors.cardBg, borderColor: colors.cardBorder, elevation: isDark ? 0 : 3, shadowColor: colors.shadow }]}>
+          <Text style={[styles.cardHeading, { color: colors.textPrimary }]}>Who are you registering for?</Text>
+          <Text style={[styles.cardSubheading, { color: colors.textSecondary }]}>
             Select your role to continue with the appropriate registration form.
           </Text>
 
           {/* Student Card */}
           <TouchableOpacity
             activeOpacity={0.85}
-            style={styles.choiceCard}
+            style={[styles.choiceCard, { backgroundColor: colors.chipBg, borderColor: colors.cardBorder }]}
             onPress={() => router.push('/signup')}
           >
-            <View style={styles.choiceIconBox}>
-              <MaterialCommunityIcons name="account-school" size={32} color="#109D6D" />
+            <View style={[styles.choiceIconBox, { backgroundColor: colors.cardBg, elevation: isDark ? 0 : 2, shadowColor: colors.shadow }]}>
+              <MaterialCommunityIcons name="account-school" size={32} color={colors.successText} />
             </View>
             <View style={styles.choiceTextGroup}>
-              <Text style={styles.choiceTitle}>Student</Text>
-              <Text style={styles.choiceDescription}>
+              <Text style={[styles.choiceTitle, { color: colors.textPrimary }]}>Student</Text>
+              <Text style={[styles.choiceDescription, { color: colors.textSecondary }]}>
                 Register as a student with personal details, academic ID, and contact information.
               </Text>
             </View>
-            <Feather name="chevron-right" size={20} color="#94A3B8" />
+            <Feather name="chevron-right" size={20} color={colors.textMuted} />
           </TouchableOpacity>
 
           {/* Staff Card */}
           <TouchableOpacity
             activeOpacity={0.85}
-            style={styles.choiceCard}
+            style={[styles.choiceCard, { backgroundColor: colors.chipBg, borderColor: colors.cardBorder }]}
             onPress={() => router.push('/staff-signup')}
           >
-            <View style={styles.choiceIconBox}>
-              <MaterialCommunityIcons name="account-tie" size={32} color="#2563EB" />
+            <View style={[styles.choiceIconBox, { backgroundColor: colors.cardBg, elevation: isDark ? 0 : 2, shadowColor: colors.shadow }]}>
+              <MaterialCommunityIcons name="account-tie" size={32} color={colors.accent} />
             </View>
             <View style={styles.choiceTextGroup}>
-              <Text style={styles.choiceTitle}>Staff</Text>
-              <Text style={styles.choiceDescription}>
+              <Text style={[styles.choiceTitle, { color: colors.textPrimary }]}>Staff</Text>
+              <Text style={[styles.choiceDescription, { color: colors.textSecondary }]}>
                 Register as faculty with professional details, qualifications, subjects, and class assignments.
               </Text>
             </View>
-            <Feather name="chevron-right" size={20} color="#94A3B8" />
+            <Feather name="chevron-right" size={20} color={colors.textMuted} />
           </TouchableOpacity>
 
           {/* Back to Login */}
@@ -87,7 +99,7 @@ export default function RegisterChoiceScreen() {
             style={styles.toggleAuthBtn}
             onPress={() => router.replace('/login')}
           >
-            <Text style={styles.toggleAuthText}>
+            <Text style={[styles.toggleAuthText, { color: colors.accent }]}>
               ← Back to Sign In
             </Text>
           </TouchableOpacity>

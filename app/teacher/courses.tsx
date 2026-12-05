@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useCallback, useMemo } from 'react';
 import {
   View,
   Text,
@@ -8,126 +8,426 @@ import {
   Alert,
   Modal,
   TextInput,
+  StatusBar,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
-import { router } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
+import { useTheme } from '../../lib/ThemeContext';
+import { getTeacherColors } from '../../lib/teacherTheme';
+import TeacherBottomNav from '../../components/TeacherBottomNav';
+import {
+  DEFAULT_SUBJECTS,
+  TeacherSessionContext,
+  loadTeacherContext,
+} from '../../lib/teacherData';
+import {
+  MaterialItem,
+  AssignmentItem,
+  StudentSubmission,
+  FileFormat,
+  getMaterials,
+  addMaterial,
+  getAssignments,
+  pushAssignment,
+  gradeStudentSubmission,
+  toggleAssignmentStatus,
+} from '../../lib/coursesStore';
 
-type CategoryFilter = 'All' | 'Notes & Slides' | 'Assignments' | 'Exams';
+type ContentTab = 'All' | 'Materials' | 'Active Assignments' | 'History';
+type ReviewFilter = 'All' | 'Submitted' | 'Pending' | 'Graded';
 
-interface MaterialItem {
-  id: string;
-  course: string;
-  badge: string;
-  isNew: boolean;
-  title: string;
-  uploadedAt: string;
-  size: string;
-  downloads: string;
-}
-
-const INITIAL_MATERIALS: MaterialItem[] = [
-  {
-    id: 'm1',
-    course: 'CS301 • OPERATING SYSTEMS',
-    badge: 'New Today',
-    isNew: true,
-    title: 'Lecture 15: Virtual Memory & Page Replacement.pdf',
-    uploadedAt: 'Uploaded Today 09:15 AM',
-    size: '4.8 MB',
-    downloads: '51/56',
-  },
-  {
-    id: 'm2',
-    course: 'CS301 • OPERATING SYSTEMS',
-    badge: 'Oct 12',
-    isNew: false,
-    title: 'Lecture 14: Semaphore & Mutex Synchronization.pdf',
-    uploadedAt: 'Oct 12, 11:30 AM',
-    size: '3.2 MB',
-    downloads: '55/56',
-  },
-];
-
-const CATEGORIES: CategoryFilter[] = ['All', 'Notes & Slides', 'Assignments', 'Exams'];
+const CONTENT_TABS: ContentTab[] = ['All', 'Materials', 'Active Assignments', 'History'];
 
 export default function TeacherCoursesScreen() {
-  const [selectedCategory, setSelectedCategory] = useState<CategoryFilter>('All');
-  const [materials, setMaterials] = useState<MaterialItem[]>(INITIAL_MATERIALS);
+  const { isDark } = useTheme();
+  const t = getTeacherColors(isDark);
 
-  // Modals
+  const [teacher, setTeacher] = useState<TeacherSessionContext>({
+    fullName: 'Prof. Dr. Henderson',
+    initials: 'AL',
+    staffId: 'FAC-104',
+    department: 'Computer Science & Engineering',
+    isClassTeacher: true,
+    classYear: 'Year 3',
+    classSection: 'Sec B',
+    subjects: DEFAULT_SUBJECTS,
+  });
+
+  // Master Subject Filter drives uploads, assignment push, materials, and history
+  const [selectedSubjectCode, setSelectedSubjectCode] = useState<string>('CS301');
+  const [selectedTab, setSelectedTab] = useState<ContentTab>('All');
+  const [materials, setMaterials] = useState<MaterialItem[]>([]);
+  const [assignments, setAssignments] = useState<AssignmentItem[]>([]);
+
+  // Upload Lecture Notes Modal
   const [uploadModalVisible, setUploadModalVisible] = useState(false);
   const [newMaterialTitle, setNewMaterialTitle] = useState('');
+  const [newMaterialFormat, setNewMaterialFormat] = useState<FileFormat>('PDF');
+
+  // Push Assignment Modal
   const [assignModalVisible, setAssignModalVisible] = useState(false);
   const [newAssignTitle, setNewAssignTitle] = useState('');
+  const [newAssignDue, setNewAssignDue] = useState('Nov 25, 11:59 PM');
+  const [newAssignWeight, setNewAssignWeight] = useState('15%');
+  const [newAssignMaxMarks, setNewAssignMaxMarks] = useState('100');
 
-  const handleProfilePress = () => {
-    Alert.alert(
-      'Faculty Portal',
-      'Prof. Dr. Henderson • FAC-104\nComputer Science & Engineering',
-      [
-        { text: 'Cancel', style: 'cancel' },
-        { text: 'Logout', style: 'destructive', onPress: () => router.replace('/login') },
-      ]
-    );
-  };
+  // Detailed Assignment Review Modal
+  const [reviewAssignmentId, setReviewAssignmentId] = useState<string | null>(null);
+  const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('All');
+  const [editingStudentId, setEditingStudentId] = useState<string | null>(null);
+  const [gradeMarksInput, setGradeMarksInput] = useState('');
+  const [gradeRemarkInput, setGradeRemarkInput] = useState('');
 
-  const handleAddMaterial = () => {
+  useFocusEffect(
+    useCallback(() => {
+      let active = true;
+      loadTeacherContext().then((ctx) => {
+        if (active) setTeacher(ctx);
+      });
+      Promise.all([getMaterials(), getAssignments()]).then(([mats, assigns]) => {
+        if (active) {
+          setMaterials(mats);
+          setAssignments(assigns);
+        }
+      });
+      return () => {
+        active = false;
+      };
+    }, [])
+  );
+
+  const activeSubject =
+    teacher.subjects.find((s) => s.code === selectedSubjectCode) || teacher.subjects[0];
+
+  const subjectMaterials = useMemo(
+    () => materials.filter((m) => m.subjectCode === activeSubject.code),
+    [materials, activeSubject.code]
+  );
+
+  const subjectActiveAssignments = useMemo(
+    () =>
+      assignments.filter(
+        (a) => a.subjectCode === activeSubject.code && a.status === 'Active'
+      ),
+    [assignments, activeSubject.code]
+  );
+
+  const subjectHistoryAssignments = useMemo(
+    () =>
+      assignments.filter(
+        (a) => a.subjectCode === activeSubject.code && a.status === 'Closed'
+      ),
+    [assignments, activeSubject.code]
+  );
+
+  const reviewAssignment = useMemo(
+    () => assignments.find((a) => a.id === reviewAssignmentId) || null,
+    [assignments, reviewAssignmentId]
+  );
+
+  const handleAddMaterial = async () => {
     if (!newMaterialTitle.trim()) {
       Alert.alert('Missing Title', 'Enter a file name or lecture title.');
       return;
     }
-    const item: MaterialItem = {
-      id: `m-${Date.now()}`,
-      course: 'CS301 • OPERATING SYSTEMS',
-      badge: 'New Today',
-      isNew: true,
-      title: newMaterialTitle.trim().endsWith('.pdf')
-        ? newMaterialTitle.trim()
-        : `${newMaterialTitle.trim()}.pdf`,
-      uploadedAt: 'Uploaded Just Now',
-      size: '2.4 MB',
-      downloads: '0/56',
-    };
-    setMaterials((prev) => [item, ...prev]);
+    const ext = newMaterialFormat.toLowerCase();
+    const cleaned = newMaterialTitle.trim();
+    const finalTitle = cleaned.toLowerCase().endsWith(`.${ext}`)
+      ? cleaned
+      : `${cleaned}.${ext}`;
+
+    const updated = await addMaterial({
+      subjectCode: activeSubject.code,
+      title: finalTitle,
+      format: newMaterialFormat,
+      totalStudents: activeSubject.totalStudents,
+    });
+    setMaterials(updated);
     setNewMaterialTitle('');
     setUploadModalVisible(false);
-    Alert.alert('Material Published ✅', 'Students in CS301 have been notified.');
+    Alert.alert(
+      'Notes Published',
+      `Published to ${activeSubject.code} (${activeSubject.year} ${activeSubject.section}).`
+    );
   };
 
-  const handlePushAssignment = () => {
+  const handlePushAssignment = async () => {
     if (!newAssignTitle.trim()) {
       Alert.alert('Missing Title', 'Enter an assignment title to push.');
       return;
     }
-    setAssignModalVisible(false);
+    const maxMarksNum = Math.max(10, parseInt(newAssignMaxMarks, 10) || 100);
+
+    const updated = await pushAssignment({
+      subjectCode: activeSubject.code,
+      title: newAssignTitle.trim(),
+      dueDate: newAssignDue.trim() || 'Nov 25, 11:59 PM',
+      weightage: newAssignWeight.trim() || '15%',
+      maxMarks: maxMarksNum,
+    });
+    setAssignments(updated);
     setNewAssignTitle('');
-    Alert.alert('Assignment Pushed ✅', `"${newAssignTitle.trim()}" pushed to CS301 with auto-rubric enabled.`);
+    setAssignModalVisible(false);
+    Alert.alert(
+      'Assignment Pushed',
+      `"${newAssignTitle.trim()}" pushed to ${activeSubject.code} (${activeSubject.year}).`
+    );
   };
 
-  const showNotes = selectedCategory === 'All' || selectedCategory === 'Notes & Slides';
-  const showAssignments =
-    selectedCategory === 'All' || selectedCategory === 'Assignments' || selectedCategory === 'Exams';
+  const openDetailedReview = (assignment: AssignmentItem) => {
+    setReviewAssignmentId(assignment.id);
+    setReviewFilter('All');
+    setEditingStudentId(null);
+    setGradeMarksInput('');
+    setGradeRemarkInput('');
+  };
 
-  return (
-    <View style={styles.root}>
-      {/* ==================== TOP APP BAR ==================== */}
-      <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <TouchableOpacity activeOpacity={0.8} style={styles.avatarCircle} onPress={handleProfilePress}>
-            <Text style={styles.avatarText}>AL</Text>
-          </TouchableOpacity>
-          <View>
-            <Text style={styles.portalKicker}>Faculty Portal</Text>
-            <Text style={styles.portalTitle}>Faculty Companion</Text>
+  const startGradingStudent = (sub: StudentSubmission) => {
+    setEditingStudentId(sub.studentId);
+    setGradeMarksInput(sub.marks !== undefined ? String(sub.marks) : '');
+    setGradeRemarkInput(sub.remark || '');
+  };
+
+  const handleSaveStudentGrade = async () => {
+    if (!reviewAssignment || !editingStudentId) return;
+    const numeric = parseInt(gradeMarksInput, 10);
+    if (isNaN(numeric) || numeric < 0 || numeric > reviewAssignment.maxMarks) {
+      Alert.alert('Invalid Marks', `Enter a score between 0 and ${reviewAssignment.maxMarks}.`);
+      return;
+    }
+
+    const updated = await gradeStudentSubmission({
+      assignmentId: reviewAssignment.id,
+      studentId: editingStudentId,
+      marks: numeric,
+      remark: gradeRemarkInput.trim() || 'Reviewed and graded.',
+    });
+    setAssignments(updated);
+
+    setEditingStudentId(null);
+    setGradeMarksInput('');
+    setGradeRemarkInput('');
+  };
+
+  const handleToggleAssignmentClose = async (assignmentId: string) => {
+    const updated = await toggleAssignmentStatus(assignmentId);
+    setAssignments(updated);
+  };
+
+  const showMaterials = selectedTab === 'All' || selectedTab === 'Materials';
+  const showActiveAssignments =
+    selectedTab === 'All' || selectedTab === 'Active Assignments';
+  const showHistory = selectedTab === 'All' || selectedTab === 'History';
+
+  const renderAssignmentCard = (assign: AssignmentItem) => {
+    const total = assign.submissions.length;
+    const submittedOrGraded = assign.submissions.filter((s) => s.status !== 'Pending').length;
+    const gradedSubs = assign.submissions.filter((s) => s.status === 'Graded');
+    const pendingCount = total - submittedOrGraded;
+    const pct = total > 0 ? Math.round((submittedOrGraded / total) * 100) : 0;
+    const avgMarks =
+      gradedSubs.length > 0
+        ? Math.round(
+            gradedSubs.reduce((sum, s) => sum + (s.marks || 0), 0) / gradedSubs.length
+          )
+        : null;
+
+    return (
+      <View
+        key={assign.id}
+        style={[styles.assignmentCard, { backgroundColor: t.cardBg, borderColor: t.cardBorder }]}
+      >
+        <View style={styles.assignTopRow}>
+          <View style={{ flex: 1 }}>
+            <View
+              style={[
+                styles.statusPill,
+                assign.status === 'Active'
+                  ? {
+                      backgroundColor: isDark ? t.brandSoftBg : '#ECFDF5',
+                      borderColor: isDark ? t.brandSoftBorder : '#A7F3D0',
+                    }
+                  : {
+                      backgroundColor: t.surfaceSoft,
+                      borderColor: t.surfaceSoftBorder,
+                    },
+              ]}
+            >
+              <View
+                style={[
+                  styles.statusDot,
+                  {
+                    backgroundColor:
+                      assign.status === 'Active' ? t.brandText : t.textMuted,
+                  },
+                ]}
+              />
+              <Text
+                style={[
+                  styles.statusPillText,
+                  { color: assign.status === 'Active' ? t.brandText : t.textSecondary },
+                ]}
+              >
+                {assign.status === 'Active' ? 'Active Submission Window' : 'Closed • History'}
+              </Text>
+            </View>
+            <Text style={[styles.assignTitle, { color: t.textPrimary }]}>{assign.title}</Text>
+          </View>
+
+          <View style={[styles.weightBox, { backgroundColor: t.surfaceSoft }]}>
+            <Text style={[styles.weightLabel, { color: t.textMuted }]}>WEIGHT</Text>
+            <Text style={[styles.weightVal, { color: t.brandText }]}>{assign.weightage}</Text>
           </View>
         </View>
 
-        <TouchableOpacity
-          style={styles.tuneBtn}
-          onPress={() => Alert.alert('Filters', 'Active Term: Semester Fall \'26 • Cohort: CS301 & CS201')}
+        <View
+          style={[
+            styles.dueBanner,
+            {
+              backgroundColor: assign.status === 'Active' ? t.dangerSoftBg : t.surfaceSoft,
+              borderWidth: isDark ? 1 : 0,
+              borderColor: assign.status === 'Active' ? t.dangerSoftBorder : t.surfaceSoftBorder,
+            },
+          ]}
         >
-          <Feather name="sliders" size={20} color="#3D4A42" />
-        </TouchableOpacity>
+          <Feather
+            name="clock"
+            size={13}
+            color={assign.status === 'Active' ? t.dangerText : t.textMuted}
+          />
+          <Text
+            style={[
+              styles.dueBannerText,
+              { color: assign.status === 'Active' ? t.dangerText : t.textSecondary },
+            ]}
+          >
+            Due: {assign.dueDate} • Max {assign.maxMarks} marks
+          </Text>
+        </View>
+
+        <View
+          style={[
+            styles.progressCard,
+            {
+              backgroundColor: t.surfaceSoft,
+              borderWidth: isDark ? 1 : 0,
+              borderColor: t.surfaceSoftBorder,
+            },
+          ]}
+        >
+          <View style={styles.progressTopRow}>
+            <Text style={[styles.progressSubmitted, { color: t.textPrimary }]}>
+              {submittedOrGraded} / {total} Submitted
+            </Text>
+            <Text style={[styles.progressPct, { color: t.brandText }]}>{pct}%</Text>
+          </View>
+          <View
+            style={[
+              styles.progressTrack,
+              { backgroundColor: isDark ? '#27272A' : '#E5EEFF' },
+            ]}
+          >
+            <View
+              style={[
+                styles.progressFill,
+                { width: `${pct}%`, backgroundColor: t.brandSolid },
+              ]}
+            />
+          </View>
+          <View style={styles.progressLegendRow}>
+            <Text style={[styles.legendText, { color: t.textSecondary }]}>
+              {pendingCount} Pending • {gradedSubs.length} Graded
+            </Text>
+            {avgMarks !== null && (
+              <Text style={[styles.avgText, { color: t.brandText }]}>
+                Avg: {avgMarks}/{assign.maxMarks}
+              </Text>
+            )}
+          </View>
+        </View>
+
+        <View style={styles.assignBtnRow}>
+          <TouchableOpacity
+            style={[styles.gradeBtn, { backgroundColor: t.brandSolid }]}
+            onPress={() => openDetailedReview(assign)}
+          >
+            <Feather name="clipboard" size={14} color="#FFFFFF" />
+            <Text style={styles.gradeBtnText}>Detailed Review ({total})</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={[
+              styles.reminderBtn,
+              {
+                backgroundColor: t.surfaceSoft,
+                borderWidth: isDark ? 1 : 0,
+                borderColor: t.surfaceSoftBorder,
+              },
+            ]}
+            onPress={() =>
+              assign.status === 'Active'
+                ? Alert.alert(
+                    'Reminder Pushed',
+                    `Deadline reminder sent to ${pendingCount} pending students in ${activeSubject.code}.`
+                  )
+                : Alert.alert('Export CSV', `Exporting ${assign.title} gradebook...`)
+            }
+          >
+            <Feather
+              name={assign.status === 'Active' ? 'bell' : 'download'}
+              size={14}
+              color={t.indigoText}
+            />
+            <Text style={[styles.reminderBtnText, { color: t.textPrimary }]}>
+              {assign.status === 'Active' ? 'Remind Pending' : 'Export CSV'}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+    );
+  };
+
+  const reviewSubmissionsFiltered = useMemo(() => {
+    if (!reviewAssignment) return [];
+    if (reviewFilter === 'All') return reviewAssignment.submissions;
+    return reviewAssignment.submissions.filter((s) => s.status === reviewFilter);
+  }, [reviewAssignment, reviewFilter]);
+
+  return (
+    <View style={[styles.root, { backgroundColor: t.bg }]}>
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={t.headerBg} />
+
+      {/* ==================== TOP APP BAR ==================== */}
+      <View
+        style={[
+          styles.header,
+          { backgroundColor: t.headerBg, borderBottomColor: t.headerBorder },
+        ]}
+      >
+        <View style={styles.headerLeft}>
+          <TouchableOpacity
+            activeOpacity={0.8}
+            style={[
+              styles.avatarCircle,
+              { backgroundColor: t.brandSolid, borderColor: t.brandSoftBorder },
+            ]}
+            onPress={() => router.push('/teacher/profile')}
+          >
+            <Text style={styles.avatarText}>{teacher.initials}</Text>
+          </TouchableOpacity>
+          <View>
+            <Text style={[styles.portalKicker, { color: t.textMuted }]}>CURRICULUM MANAGER</Text>
+            <Text style={[styles.portalTitle, { color: t.textPrimary }]}>Faculty Companion</Text>
+          </View>
+        </View>
+
+        <View style={[styles.activeTargetBadge, { backgroundColor: t.brandSoftBg }]}>
+          <Text style={[styles.activeTargetText, { color: t.brandText }]}>
+            {activeSubject.code} • {activeSubject.year}
+          </Text>
+        </View>
       </View>
 
       {/* ==================== MAIN SCROLLABLE CONTENT ==================== */}
@@ -135,95 +435,143 @@ export default function TeacherCoursesScreen() {
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
       >
-        {/* Title & Semester Pill */}
+        {/* Title */}
         <View style={styles.titleSection}>
-          <View style={styles.titleRow}>
-            <Text style={styles.pageTitle}>Curriculum Manager</Text>
-            <View style={styles.semesterPill}>
-              <View style={styles.semesterDot} />
-              <Text style={styles.semesterPillText}>Semester Fall '26</Text>
-            </View>
-          </View>
-          <Text style={styles.pageSubtitle}>
-            Publish notes, lecture slides & push assignments to cohorts
+          <Text style={[styles.pageTitle, { color: t.textPrimary }]}>Courses & Assignments</Text>
+          <Text style={[styles.pageSubtitle, { color: t.textSecondary }]}>
+            Select a subject below to filter uploads, assignments, history, and reviews
           </Text>
         </View>
 
-        {/* Category Filter Pills */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.categoryStrip}
-        >
-          {CATEGORIES.map((cat) => {
-            const active = selectedCategory === cat;
-            return (
-              <TouchableOpacity
-                key={cat}
-                style={[styles.categoryChip, active && styles.categoryChipActive]}
-                onPress={() => setSelectedCategory(cat)}
-              >
-                <Text style={[styles.categoryChipText, active && styles.categoryChipTextActive]}>
-                  {cat}
-                </Text>
-              </TouchableOpacity>
-            );
-          })}
-        </ScrollView>
+        {/* ==================== MASTER SUBJECT FILTER BUTTONS ==================== */}
+        <View style={styles.filterGroup}>
+          <Text style={[styles.filterKicker, { color: t.textMuted }]}>SUBJECT FILTER</Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={styles.subjectFilterStrip}
+          >
+            {teacher.subjects.map((subj) => {
+              const active = activeSubject.code === subj.code;
+              return (
+                <TouchableOpacity
+                  key={subj.code}
+                  style={[
+                    styles.subjectChip,
+                    {
+                      backgroundColor: active ? t.brandSolid : t.cardBg,
+                      borderColor: active ? t.brandSolid : t.cardBorder,
+                    },
+                  ]}
+                  onPress={() => setSelectedSubjectCode(subj.code)}
+                >
+                  <Text
+                    style={[
+                      styles.subjectChipCode,
+                      { color: active ? '#FFFFFF' : t.textPrimary },
+                    ]}
+                  >
+                    {subj.shortName}
+                  </Text>
+                  <View
+                    style={[
+                      styles.subjectYearPill,
+                      {
+                        backgroundColor: active
+                          ? 'rgba(255,255,255,0.22)'
+                          : t.surfaceSoft,
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.subjectYearText,
+                        { color: active ? '#FFFFFF' : t.textMuted },
+                      ]}
+                    >
+                      {subj.year}
+                    </Text>
+                  </View>
+                </TouchableOpacity>
+              );
+            })}
+          </ScrollView>
+        </View>
 
-        {/* ==================== BENTO DUAL ACTION CARDS ==================== */}
+        {/* ==================== BENTO DUAL ACTION CARDS (SCOPED TO SELECTED SUBJECT) ==================== */}
         <View style={styles.bentoGrid}>
           {/* Dual Action 1: Upload Lecture Notes */}
-          <View style={styles.bentoCard}>
+          <View
+            style={[
+              styles.bentoCard,
+              { backgroundColor: t.cardBg, borderColor: t.cardBorder, elevation: isDark ? 0 : 2 },
+            ]}
+          >
             <View>
-              <View style={[styles.bentoIconBox, { backgroundColor: '#EFF4FF' }]}>
-                <Feather name="upload-cloud" size={20} color="#006947" />
+              <View style={[styles.bentoIconBox, { backgroundColor: t.brandSoftBg }]}>
+                <Feather name="upload-cloud" size={20} color={t.brandText} />
               </View>
-              <Text style={styles.bentoTitle}>Upload Lecture Notes</Text>
-              <Text style={styles.bentoSub}>PDF, PPTX, or ZIP files</Text>
+              <Text style={[styles.bentoTitle, { color: t.textPrimary }]}>Upload Lecture Notes</Text>
+              <Text style={[styles.bentoSub, { color: t.textSecondary }]}>
+                PDF, PPTX, or ZIP files
+              </Text>
             </View>
 
-            <View style={styles.bentoFooter}>
+            <View style={[styles.bentoFooter, { borderTopColor: t.divider }]}>
               <View style={styles.targetRow}>
-                <Text style={styles.targetLabel}>To:</Text>
-                <View style={styles.codeChipPrimary}>
-                  <Text style={styles.codeChipPrimaryText}>CS301</Text>
-                </View>
-                <View style={styles.codeChipMuted}>
-                  <Text style={styles.codeChipMutedText}>CS201</Text>
+                <Text style={[styles.targetLabel, { color: t.textMuted }]}>Subject:</Text>
+                <View style={[styles.codeChipPrimary, { backgroundColor: t.brandSoftBg }]}>
+                  <Text style={[styles.codeChipPrimaryText, { color: t.brandText }]}>
+                    {activeSubject.code}
+                  </Text>
                 </View>
               </View>
 
               <TouchableOpacity
                 activeOpacity={0.85}
-                style={styles.bentoPrimaryBtn}
+                style={[styles.bentoPrimaryBtn, { backgroundColor: t.brandSolid }]}
                 onPress={() => setUploadModalVisible(true)}
               >
                 <Feather name="file-plus" size={14} color="#FFFFFF" />
-                <Text style={styles.bentoBtnText}>Add Material</Text>
+                <Text style={styles.bentoBtnText}>Upload Notes</Text>
               </TouchableOpacity>
             </View>
           </View>
 
           {/* Dual Action 2: Push Assignment */}
-          <View style={styles.bentoCard}>
+          <View
+            style={[
+              styles.bentoCard,
+              { backgroundColor: t.cardBg, borderColor: t.cardBorder, elevation: isDark ? 0 : 2 },
+            ]}
+          >
             <View>
-              <View style={[styles.bentoIconBox, { backgroundColor: 'rgba(226, 223, 255, 0.7)' }]}>
-                <MaterialCommunityIcons name="clipboard-plus-outline" size={20} color="#4B41E1" />
+              <View style={[styles.bentoIconBox, { backgroundColor: t.indigoSoftBg }]}>
+                <MaterialCommunityIcons
+                  name="clipboard-plus-outline"
+                  size={20}
+                  color={t.indigoText}
+                />
               </View>
-              <Text style={styles.bentoTitle}>Push Assignment</Text>
-              <Text style={styles.bentoSub}>Deadlines & weightage</Text>
+              <Text style={[styles.bentoTitle, { color: t.textPrimary }]}>Push Assignment</Text>
+              <Text style={[styles.bentoSub, { color: t.textSecondary }]}>
+                Deadlines & grading rubric
+              </Text>
             </View>
 
-            <View style={styles.bentoFooter}>
-              <View style={styles.rubricRow}>
-                <Text style={styles.targetLabel}>Auto-rubric</Text>
-                <Text style={styles.rubricActive}>Active</Text>
+            <View style={[styles.bentoFooter, { borderTopColor: t.divider }]}>
+              <View style={styles.targetRow}>
+                <Text style={[styles.targetLabel, { color: t.textMuted }]}>Target:</Text>
+                <View style={[styles.codeChipPrimary, { backgroundColor: t.indigoSoftBg }]}>
+                  <Text style={[styles.codeChipPrimaryText, { color: t.indigoText }]}>
+                    {activeSubject.code} ({activeSubject.year})
+                  </Text>
+                </View>
               </View>
 
               <TouchableOpacity
                 activeOpacity={0.85}
-                style={styles.bentoSecondaryBtn}
+                style={[styles.bentoSecondaryBtn, { backgroundColor: t.indigoSolid }]}
                 onPress={() => setAssignModalVisible(true)}
               >
                 <Feather name="send" size={14} color="#FFFFFF" />
@@ -233,230 +581,472 @@ export default function TeacherCoursesScreen() {
           </View>
         </View>
 
-        {/* ==================== ACTIVE COURSE MATERIALS ==================== */}
-        {showNotes && (
+        {/* ==================== CONTENT & HISTORY SUB-FILTER ==================== */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.categoryStrip}
+        >
+          {CONTENT_TABS.map((tab) => {
+            const active = selectedTab === tab;
+            return (
+              <TouchableOpacity
+                key={tab}
+                style={[
+                  styles.categoryChip,
+                  {
+                    backgroundColor: active ? t.indigoSolid : t.cardBg,
+                    borderColor: active ? t.indigoSolid : t.cardBorder,
+                  },
+                ]}
+                onPress={() => setSelectedTab(tab)}
+              >
+                <Text
+                  style={[
+                    styles.categoryChipText,
+                    { color: active ? '#FFFFFF' : t.textSecondary },
+                    active && { fontWeight: '700' },
+                  ]}
+                >
+                  {tab}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+
+        {/* ==================== MATERIALS HISTORY (FILTERED BY SUBJECT) ==================== */}
+        {showMaterials && (
           <View style={styles.sectionBlock}>
             <View style={styles.sectionHeaderRow}>
               <View style={styles.sectionTitleGroup}>
-                <Feather name="folder" size={18} color="#006947" />
-                <Text style={styles.sectionTitle}>Active Course Materials</Text>
+                <Feather name="folder" size={17} color={t.brandText} />
+                <Text style={[styles.sectionTitle, { color: t.textPrimary }]}>
+                  {activeSubject.code} Materials ({subjectMaterials.length})
+                </Text>
               </View>
-              <TouchableOpacity
-                style={styles.courseDropdownPill}
-                onPress={() => Alert.alert('Course Filter', 'Showing materials for CS301 OS')}
-              >
-                <Text style={styles.courseDropdownText}>CS301 OS</Text>
-                <Feather name="chevron-down" size={14} color="#006947" />
-              </TouchableOpacity>
+              <Text style={[styles.sectionSubMuted, { color: t.textMuted }]}>
+                {activeSubject.year} {activeSubject.section}
+              </Text>
             </View>
 
-            {materials.map((item) => (
-              <View key={item.id} style={styles.materialCard}>
-                <View style={styles.materialTop}>
-                  <View style={styles.pdfIconBox}>
-                    <MaterialCommunityIcons name="file-pdf-box" size={26} color="#BA1A1A" />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <View style={styles.materialMetaRow}>
-                      <Text
-                        style={[
-                          styles.materialCourse,
-                          item.isNew ? { color: '#006947' } : { color: '#6D7A72' },
-                        ]}
-                      >
-                        {item.course}
-                      </Text>
-                      {item.isNew ? (
-                        <View style={styles.newTodayPill}>
-                          <Text style={styles.newTodayText}>{item.badge}</Text>
-                        </View>
-                      ) : (
-                        <Text style={styles.dateMutedText}>{item.badge}</Text>
-                      )}
-                    </View>
-                    <Text style={styles.materialTitle} numberOfLines={1}>
-                      {item.title}
-                    </Text>
-                    <Text style={styles.materialSub}>
-                      {item.uploadedAt} • {item.size}
-                    </Text>
-                  </View>
-                </View>
-
-                <View style={styles.materialFooter}>
-                  <View style={styles.downloadStats}>
-                    <Feather name="check-circle" size={14} color="#006947" />
-                    <Text style={styles.downloadText}>
-                      Downloaded by <Text style={styles.downloadBold}>{item.downloads}</Text> students
-                    </Text>
-                  </View>
-
-                  <View style={styles.materialActions}>
-                    <TouchableOpacity
-                      style={styles.editLinkBtn}
-                      onPress={() => Alert.alert('Edit Material', `Editing ${item.title}`)}
-                    >
-                      <Text style={styles.editLinkText}>Edit</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.viewsBtn}
-                      onPress={() => Alert.alert('Analytics', `${item.downloads} students viewed this PDF.`)}
-                    >
-                      <Feather name="eye" size={13} color="#006947" />
-                      <Text style={styles.viewsBtnText}>Views</Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
+            {subjectMaterials.length === 0 ? (
+              <View
+                style={[
+                  styles.emptyBox,
+                  { backgroundColor: t.cardBg, borderColor: t.cardBorder },
+                ]}
+              >
+                <Text style={[styles.emptyBoxText, { color: t.textMuted }]}>
+                  No lecture notes uploaded for {activeSubject.code} yet.
+                </Text>
               </View>
-            ))}
+            ) : (
+              subjectMaterials.map((item) => (
+                <View
+                  key={item.id}
+                  style={[
+                    styles.materialCard,
+                    { backgroundColor: t.cardBg, borderColor: t.cardBorder },
+                  ]}
+                >
+                  <View style={styles.materialTop}>
+                    <View
+                      style={[
+                        styles.pdfIconBox,
+                        {
+                          backgroundColor:
+                            item.format === 'PDF' ? t.dangerSoftBg : t.indigoSoftBg,
+                        },
+                      ]}
+                    >
+                      <MaterialCommunityIcons
+                        name={
+                          item.format === 'PDF'
+                            ? 'file-pdf-box'
+                            : item.format === 'PPTX'
+                            ? 'file-powerpoint-box'
+                            : 'folder-zip-outline'
+                        }
+                        size={25}
+                        color={item.format === 'PDF' ? t.dangerText : t.indigoText}
+                      />
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <View style={styles.materialMetaRow}>
+                        <Text style={[styles.materialCourse, { color: t.brandText }]}>
+                          {item.subjectCode} • {item.format}
+                        </Text>
+                        {item.isNew && (
+                          <View style={[styles.newTodayPill, { backgroundColor: t.brandSoftBg }]}>
+                            <Text style={[styles.newTodayText, { color: t.brandText }]}>New</Text>
+                          </View>
+                        )}
+                      </View>
+                      <Text
+                        style={[styles.materialTitle, { color: t.textPrimary }]}
+                        numberOfLines={1}
+                      >
+                        {item.title}
+                      </Text>
+                      <Text style={[styles.materialSub, { color: t.textSecondary }]}>
+                        {item.uploadedAt} • {item.size}
+                      </Text>
+                    </View>
+                  </View>
+
+                  <View style={[styles.materialFooter, { borderTopColor: t.divider }]}>
+                    <View style={styles.downloadStats}>
+                      <Feather name="check-circle" size={14} color={t.brandText} />
+                      <Text style={[styles.downloadText, { color: t.textSecondary }]}>
+                        Downloaded by{' '}
+                        <Text style={[styles.downloadBold, { color: t.textPrimary }]}>
+                          {item.downloads}/{item.totalStudents}
+                        </Text>
+                      </Text>
+                    </View>
+
+                    <TouchableOpacity
+                      style={[styles.viewsBtn, { backgroundColor: t.surfaceSoft }]}
+                      onPress={() =>
+                        Alert.alert(
+                          'Material Analytics',
+                          `${item.title}\nViewed by ${item.downloads} of ${item.totalStudents} students in ${item.subjectCode}.`
+                        )
+                      }
+                    >
+                      <Feather name="eye" size={13} color={t.brandText} />
+                      <Text style={[styles.viewsBtnText, { color: t.brandText }]}>Views</Text>
+                    </TouchableOpacity>
+                  </View>
+                </View>
+              ))
+            )}
           </View>
         )}
 
-        {/* ==================== ASSIGNMENT PUSH & REVIEW STATUS ==================== */}
-        {showAssignments && (
+        {/* ==================== ACTIVE ASSIGNMENTS (FILTERED BY SUBJECT) ==================== */}
+        {showActiveAssignments && (
           <View style={styles.sectionBlock}>
             <View style={styles.sectionHeaderRow}>
               <View style={styles.sectionTitleGroup}>
-                <MaterialCommunityIcons name="clipboard-check-outline" size={19} color="#4B41E1" />
-                <Text style={styles.sectionTitle}>Assignment Push & Review Status</Text>
+                <MaterialCommunityIcons
+                  name="clipboard-check-outline"
+                  size={18}
+                  color={t.indigoText}
+                />
+                <Text style={[styles.sectionTitle, { color: t.textPrimary }]}>
+                  Active Assignments ({subjectActiveAssignments.length})
+                </Text>
               </View>
-              <TouchableOpacity onPress={() => Alert.alert('History', 'Showing past semester assignments.')}>
-                <Text style={styles.viewHistoryLink}>View History</Text>
-              </TouchableOpacity>
+              <Text style={[styles.sectionSubMuted, { color: t.textMuted }]}>
+                {activeSubject.code}
+              </Text>
             </View>
 
-            {/* Assignment Card 1: Active Submission Window */}
-            <View style={styles.assignmentCard}>
-              <View style={styles.assignTopRow}>
-                <View style={{ flex: 1 }}>
-                  <View style={styles.activeWindowPill}>
-                    <View style={styles.activeWindowDot} />
-                    <Text style={styles.activeWindowText}>Active Submission Window</Text>
-                  </View>
-                  <Text style={styles.assignTitle}>OS Kernel Threading Lab (Assignment 04)</Text>
-                </View>
-                <View style={styles.weightBox}>
-                  <Text style={styles.weightLabel}>WEIGHT</Text>
-                  <Text style={styles.weightVal}>15%</Text>
-                </View>
+            {subjectActiveAssignments.length === 0 ? (
+              <View
+                style={[
+                  styles.emptyBox,
+                  { backgroundColor: t.cardBg, borderColor: t.cardBorder },
+                ]}
+              >
+                <Text style={[styles.emptyBoxText, { color: t.textMuted }]}>
+                  No active assignments open for {activeSubject.code}.
+                </Text>
               </View>
+            ) : (
+              subjectActiveAssignments.map(renderAssignmentCard)
+            )}
+          </View>
+        )}
 
-              <View style={styles.dueBanner}>
-                <Feather name="clock" size={14} color="#BA1A1A" />
-                <Text style={styles.dueBannerText}>Due in 2 Days (Nov 16, 11:59 PM)</Text>
+        {/* ==================== ASSIGNMENT HISTORY (FILTERED BY SUBJECT) ==================== */}
+        {showHistory && (
+          <View style={styles.sectionBlock}>
+            <View style={styles.sectionHeaderRow}>
+              <View style={styles.sectionTitleGroup}>
+                <Feather name="archive" size={16} color={t.textSecondary} />
+                <Text style={[styles.sectionTitle, { color: t.textPrimary }]}>
+                  Assignment History ({subjectHistoryAssignments.length})
+                </Text>
               </View>
-
-              <View style={styles.progressCard}>
-                <View style={styles.progressTopRow}>
-                  <Text style={styles.progressSubmitted}>42 / 56 Submitted</Text>
-                  <Text style={styles.progressPct}>75%</Text>
-                </View>
-                <View style={styles.progressTrack}>
-                  <View style={[styles.progressFill, { width: '75%' }]} />
-                </View>
-                <View style={styles.progressLegendRow}>
-                  <View style={styles.legendItem}>
-                    <View style={[styles.dotSmall, { backgroundColor: '#BCCAC0' }]} />
-                    <Text style={styles.legendText}>14 Pending</Text>
-                  </View>
-                  <View style={styles.legendItem}>
-                    <View style={[styles.dotSmall, { backgroundColor: '#4B41E1' }]} />
-                    <Text style={styles.legendText}>38 Graded</Text>
-                  </View>
-                </View>
-              </View>
-
-              <View style={styles.assignBtnRow}>
-                <TouchableOpacity
-                  style={styles.gradeBtn}
-                  onPress={() => Alert.alert('Grading Queue', 'Opening 38 submitted OS Lab files...')}
-                >
-                  <Feather name="edit-3" size={14} color="#FFFFFF" />
-                  <Text style={styles.gradeBtnText}>Grade Submissions (38)</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.reminderBtn}
-                  onPress={() => Alert.alert('Reminder Pushed ✅', 'Due reminder sent to 14 pending students.')}
-                >
-                  <Feather name="bell" size={14} color="#4B41E1" />
-                  <Text style={styles.reminderBtnText}>Due Reminder Push</Text>
-                </TouchableOpacity>
-              </View>
+              <Text style={[styles.sectionSubMuted, { color: t.textMuted }]}>
+                {activeSubject.code}
+              </Text>
             </View>
 
-            {/* Assignment Card 2: Closed & Evaluated */}
-            <View style={styles.assignmentCard}>
-              <View style={styles.assignTopRow}>
-                <View style={{ flex: 1 }}>
-                  <View style={styles.closedPill}>
-                    <Text style={styles.closedPillText}>Closed & Evaluated</Text>
-                  </View>
-                  <Text style={styles.assignTitle}>
-                    DBMS Relational Normalization BCNF Problem Set
-                  </Text>
-                </View>
-                <View style={[styles.weightBox, { backgroundColor: 'rgba(130, 249, 193, 0.35)' }]}>
-                  <Text style={[styles.weightLabel, { color: '#006947' }]}>AVG</Text>
-                  <Text style={styles.weightVal}>82/100</Text>
-                </View>
+            {subjectHistoryAssignments.length === 0 ? (
+              <View
+                style={[
+                  styles.emptyBox,
+                  { backgroundColor: t.cardBg, borderColor: t.cardBorder },
+                ]}
+              >
+                <Text style={[styles.emptyBoxText, { color: t.textMuted }]}>
+                  No closed assignments in {activeSubject.code} history yet.
+                </Text>
               </View>
-
-              <View style={styles.evaluatedStrip}>
-                <View style={styles.evaluatedLeft}>
-                  <Feather name="check-circle" size={17} color="#006947" />
-                  <Text style={styles.evaluatedText}>54 / 54 Evaluated</Text>
-                </View>
-                <Text style={styles.classAvgText}>Class Average: 82/100</Text>
-              </View>
-
-              <View style={styles.closedFooter}>
-                <TouchableOpacity
-                  onPress={() => Alert.alert('Export', 'Downloading DBMS_BCNF_Gradebook.csv...')}
-                >
-                  <Text style={styles.downloadCsvText}>Download Gradebook (.csv)</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.analyticsPill}
-                  onPress={() => Alert.alert('Analytics', 'Median: 84 • Highest: 98 • Lowest: 61')}
-                >
-                  <Text style={styles.analyticsPillText}>Analytics →</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
+            ) : (
+              subjectHistoryAssignments.map(renderAssignmentCard)
+            )}
           </View>
         )}
       </ScrollView>
 
       {/* ==================== BOTTOM NAVIGATION BAR ==================== */}
-      <View style={styles.bottomNav}>
-        <TouchableOpacity style={styles.navItem} onPress={() => router.replace('/teacher')}>
-          <Feather name="calendar" size={22} color="#3D4A42" />
-          <Text style={styles.navLabel}>Schedule</Text>
-        </TouchableOpacity>
+      <TeacherBottomNav activeTab="courses" isClassTeacher={teacher.isClassTeacher} />
 
-        <TouchableOpacity style={styles.navItem} onPress={() => router.replace('/teacher/attendance')}>
-          <MaterialCommunityIcons name="qrcode-scan" size={22} color="#3D4A42" />
-          <Text style={styles.navLabel}>Attendance</Text>
-        </TouchableOpacity>
+      {/* ==================== DETAILED ASSIGNMENT REVIEW MODAL ==================== */}
+      <Modal
+        visible={!!reviewAssignment}
+        transparent
+        animationType="slide"
+        onRequestClose={() => setReviewAssignmentId(null)}
+      >
+        {reviewAssignment && (
+          <KeyboardAvoidingView
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+            style={[styles.modalBackdrop, { backgroundColor: t.overlay }]}
+          >
+            <View
+              style={[
+                styles.reviewModalCard,
+                { backgroundColor: t.modalBg, borderColor: t.cardBorder, borderWidth: 1 },
+              ]}
+            >
+              <View style={styles.modalHeaderRow}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.reviewKicker, { color: t.brandText }]}>
+                    {reviewAssignment.subjectCode} • DETAILED REVIEW
+                  </Text>
+                  <Text style={[styles.modalTitle, { color: t.textPrimary }]}>
+                    {reviewAssignment.title}
+                  </Text>
+                  <Text style={[styles.modalSub, { color: t.textSecondary, marginBottom: 0 }]}>
+                    Due: {reviewAssignment.dueDate} • Weight {reviewAssignment.weightage} • Max{' '}
+                    {reviewAssignment.maxMarks} pts
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={[styles.closeCircle, { backgroundColor: t.surfaceSoft }]}
+                  onPress={() => setReviewAssignmentId(null)}
+                >
+                  <Feather name="x" size={16} color={t.textSecondary} />
+                </TouchableOpacity>
+              </View>
 
-        <TouchableOpacity style={styles.navItem}>
-          <View style={styles.navActivePill}>
-            <Feather name="book-open" size={20} color="#006947" />
-          </View>
-          <Text style={styles.navLabelActive}>Courses</Text>
-        </TouchableOpacity>
+              {/* Review Status Filter Pills */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerStyle={styles.reviewFilterRow}
+              >
+                {(['All', 'Submitted', 'Graded', 'Pending'] as ReviewFilter[]).map((f) => {
+                  const active = reviewFilter === f;
+                  return (
+                    <TouchableOpacity
+                      key={f}
+                      style={[
+                        styles.reviewFilterChip,
+                        {
+                          backgroundColor: active ? t.brandSolid : t.surfaceSoft,
+                          borderColor: active ? t.brandSolid : t.surfaceSoftBorder,
+                        },
+                      ]}
+                      onPress={() => setReviewFilter(f)}
+                    >
+                      <Text
+                        style={[
+                          styles.reviewFilterText,
+                          { color: active ? '#FFFFFF' : t.textSecondary },
+                        ]}
+                      >
+                        {f}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
 
-        <TouchableOpacity
-          style={styles.navItem}
-          onPress={() => router.replace('/teacher/chat')}
-        >
-          <View>
-            <Feather name="message-square" size={22} color="#3D4A42" />
-            <View style={styles.chatUnreadDot} />
-          </View>
-          <Text style={styles.navLabel}>Faculty Chat</Text>
-        </TouchableOpacity>
-      </View>
+              {/* Per-Student Submissions List */}
+              <ScrollView style={styles.reviewList} showsVerticalScrollIndicator={false}>
+                {reviewSubmissionsFiltered.length === 0 ? (
+                  <Text style={[styles.emptyBoxText, { color: t.textMuted, paddingVertical: 20 }]}>
+                    No student submissions under this status.
+                  </Text>
+                ) : (
+                  reviewSubmissionsFiltered.map((sub) => {
+                    const isEditing = editingStudentId === sub.studentId;
+                    const badgeBg =
+                      sub.status === 'Graded'
+                        ? t.brandSoftBg
+                        : sub.status === 'Submitted'
+                        ? t.indigoSoftBg
+                        : t.dangerSoftBg;
+                    const badgeFg =
+                      sub.status === 'Graded'
+                        ? t.brandText
+                        : sub.status === 'Submitted'
+                        ? t.indigoText
+                        : t.dangerText;
+
+                    return (
+                      <View
+                        key={sub.studentId}
+                        style={[
+                          styles.submissionCard,
+                          { backgroundColor: t.surfaceSoft, borderColor: t.surfaceSoftBorder },
+                        ]}
+                      >
+                        <View style={styles.submissionTop}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={[styles.submissionName, { color: t.textPrimary }]}>
+                              {sub.studentName}
+                            </Text>
+                            <Text style={[styles.submissionRoll, { color: t.textMuted }]}>
+                              {sub.rollNo}
+                              {sub.submittedAt ? ` • ${sub.submittedAt}` : ' • Not submitted'}
+                            </Text>
+                          </View>
+                          <View style={[styles.subStatusPill, { backgroundColor: badgeBg }]}>
+                            <Text style={[styles.subStatusText, { color: badgeFg }]}>
+                              {sub.status === 'Graded' && sub.marks !== undefined
+                                ? `${sub.marks}/${reviewAssignment.maxMarks}`
+                                : sub.status}
+                            </Text>
+                          </View>
+                        </View>
+
+                        {sub.fileName && (
+                          <View style={styles.fileAttachmentRow}>
+                            <Feather name="paperclip" size={12} color={t.brandText} />
+                            <Text style={[styles.fileAttachmentText, { color: t.brandText }]}>
+                              {sub.fileName}
+                            </Text>
+                          </View>
+                        )}
+
+                        {sub.remark && !isEditing && (
+                          <Text style={[styles.remarkText, { color: t.textSecondary }]}>
+                            Remark: {sub.remark}
+                          </Text>
+                        )}
+
+                        {isEditing ? (
+                          <View style={styles.inlineGradeBox}>
+                            <View style={styles.inlineMarksRow}>
+                              <TextInput
+                                style={[
+                                  styles.marksInput,
+                                  {
+                                    backgroundColor: t.cardBg,
+                                    borderColor: t.inputBorder,
+                                    color: t.textPrimary,
+                                  },
+                                ]}
+                                keyboardType="number-pad"
+                                placeholder={`0-${reviewAssignment.maxMarks}`}
+                                placeholderTextColor={t.textMuted}
+                                value={gradeMarksInput}
+                                onChangeText={(v) =>
+                                  setGradeMarksInput(v.replace(/[^0-9]/g, ''))
+                                }
+                                maxLength={3}
+                              />
+                              <TextInput
+                                style={[
+                                  styles.remarkInput,
+                                  {
+                                    backgroundColor: t.cardBg,
+                                    borderColor: t.inputBorder,
+                                    color: t.textPrimary,
+                                  },
+                                ]}
+                                placeholder="Short teacher feedback..."
+                                placeholderTextColor={t.textMuted}
+                                value={gradeRemarkInput}
+                                onChangeText={setGradeRemarkInput}
+                              />
+                            </View>
+                            <View style={styles.inlineGradeActions}>
+                              <TouchableOpacity
+                                style={styles.inlineCancelBtn}
+                                onPress={() => setEditingStudentId(null)}
+                              >
+                                <Text style={[styles.inlineCancelText, { color: t.textMuted }]}>
+                                  Cancel
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[styles.inlineSaveBtn, { backgroundColor: t.brandSolid }]}
+                                onPress={handleSaveStudentGrade}
+                              >
+                                <Text style={styles.inlineSaveText}>Save Grade</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        ) : (
+                          <View style={styles.submissionActions}>
+                            {sub.status !== 'Pending' ? (
+                              <TouchableOpacity
+                                style={[
+                                  styles.subActionBtn,
+                                  { backgroundColor: t.cardBg, borderColor: t.cardBorder },
+                                ]}
+                                onPress={() => startGradingStudent(sub)}
+                              >
+                                <Feather name="edit-3" size={13} color={t.brandText} />
+                                <Text style={[styles.subActionText, { color: t.textPrimary }]}>
+                                  {sub.status === 'Graded' ? 'Update Marks' : 'Grade Submission'}
+                                </Text>
+                              </TouchableOpacity>
+                            ) : (
+                              <TouchableOpacity
+                                style={[
+                                  styles.subActionBtn,
+                                  { backgroundColor: t.cardBg, borderColor: t.cardBorder },
+                                ]}
+                                onPress={() =>
+                                  Alert.alert(
+                                    'Reminder Sent',
+                                    `Notified ${sub.studentName} to submit ${reviewAssignment.title}.`
+                                  )
+                                }
+                              >
+                                <Feather name="bell" size={13} color={t.dangerText} />
+                                <Text style={[styles.subActionText, { color: t.dangerText }]}>
+                                  Send Reminder
+                                </Text>
+                              </TouchableOpacity>
+                            )}
+                          </View>
+                        )}
+                      </View>
+                    );
+                  })
+                )}
+              </ScrollView>
+
+              <View style={[styles.reviewFooter, { borderTopColor: t.divider }]}>
+                <TouchableOpacity
+                  style={[
+                    styles.toggleCloseBtn,
+                    { backgroundColor: t.surfaceSoft, borderColor: t.surfaceSoftBorder },
+                  ]}
+                  onPress={() => handleToggleAssignmentClose(reviewAssignment.id)}
+                >
+                  <Text style={[styles.toggleCloseText, { color: t.textPrimary }]}>
+                    {reviewAssignment.status === 'Active'
+                      ? 'Close & Move to History'
+                      : 'Reopen Submission Window'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </KeyboardAvoidingView>
+        )}
+      </Modal>
 
       {/* ==================== UPLOAD MATERIAL MODAL ==================== */}
       <Modal
@@ -465,14 +1055,55 @@ export default function TeacherCoursesScreen() {
         animationType="fade"
         onRequestClose={() => setUploadModalVisible(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Upload Lecture Material</Text>
-            <Text style={styles.modalSub}>Publish PDF or slides directly to CS301 students</Text>
+        <View style={[styles.modalBackdrop, { backgroundColor: t.overlay }]}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: t.modalBg, borderColor: t.cardBorder, borderWidth: 1 },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: t.textPrimary }]}>
+              Upload Notes to {activeSubject.code}
+            </Text>
+            <Text style={[styles.modalSub, { color: t.textSecondary }]}>
+              {activeSubject.name} • {activeSubject.year} {activeSubject.section}
+            </Text>
+
+            <View style={styles.formatRow}>
+              {(['PDF', 'PPTX', 'ZIP'] as FileFormat[]).map((fmt) => {
+                const active = newMaterialFormat === fmt;
+                return (
+                  <TouchableOpacity
+                    key={fmt}
+                    style={[
+                      styles.formatChip,
+                      {
+                        backgroundColor: active ? t.brandSolid : t.surfaceSoft,
+                        borderColor: active ? t.brandSolid : t.surfaceSoftBorder,
+                      },
+                    ]}
+                    onPress={() => setNewMaterialFormat(fmt)}
+                  >
+                    <Text
+                      style={[
+                        styles.formatChipText,
+                        { color: active ? '#FFFFFF' : t.textSecondary },
+                      ]}
+                    >
+                      {fmt}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </View>
+
             <TextInput
-              style={styles.modalInput}
-              placeholder="e.g. Lecture 16: Deadlock Avoidance.pdf"
-              placeholderTextColor="#6D7A72"
+              style={[
+                styles.modalInput,
+                { backgroundColor: t.inputBg, borderColor: t.inputBorder, color: t.textPrimary },
+              ]}
+              placeholder={`e.g. Lecture 16: ${activeSubject.shortName} Notes`}
+              placeholderTextColor={t.textMuted}
               value={newMaterialTitle}
               onChangeText={setNewMaterialTitle}
             />
@@ -481,9 +1112,12 @@ export default function TeacherCoursesScreen() {
                 style={styles.modalCancelBtn}
                 onPress={() => setUploadModalVisible(false)}
               >
-                <Text style={styles.modalCancelText}>Cancel</Text>
+                <Text style={[styles.modalCancelText, { color: t.textSecondary }]}>Cancel</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={styles.modalPrimaryBtn} onPress={handleAddMaterial}>
+              <TouchableOpacity
+                style={[styles.modalPrimaryBtn, { backgroundColor: t.brandSolid }]}
+                onPress={handleAddMaterial}
+              >
                 <Text style={styles.modalPrimaryText}>Publish</Text>
               </TouchableOpacity>
             </View>
@@ -498,26 +1132,91 @@ export default function TeacherCoursesScreen() {
         animationType="fade"
         onRequestClose={() => setAssignModalVisible(false)}
       >
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>Push New Assignment</Text>
-            <Text style={styles.modalSub}>Creates a submission window with auto-rubric</Text>
+        <View style={[styles.modalBackdrop, { backgroundColor: t.overlay }]}>
+          <View
+            style={[
+              styles.modalCard,
+              { backgroundColor: t.modalBg, borderColor: t.cardBorder, borderWidth: 1 },
+            ]}
+          >
+            <Text style={[styles.modalTitle, { color: t.textPrimary }]}>
+              Push Assignment to {activeSubject.code}
+            </Text>
+            <Text style={[styles.modalSub, { color: t.textSecondary }]}>
+              {activeSubject.name} • {activeSubject.year} {activeSubject.section}
+            </Text>
             <TextInput
-              style={styles.modalInput}
-              placeholder="e.g. Assignment 05: Memory Paging Simulator"
-              placeholderTextColor="#6D7A72"
+              style={[
+                styles.modalInput,
+                {
+                  backgroundColor: t.inputBg,
+                  borderColor: t.inputBorder,
+                  color: t.textPrimary,
+                  marginBottom: 10,
+                },
+              ]}
+              placeholder="Assignment title..."
+              placeholderTextColor={t.textMuted}
               value={newAssignTitle}
               onChangeText={setNewAssignTitle}
             />
+            <TextInput
+              style={[
+                styles.modalInput,
+                {
+                  backgroundColor: t.inputBg,
+                  borderColor: t.inputBorder,
+                  color: t.textPrimary,
+                  marginBottom: 10,
+                },
+              ]}
+              placeholder="Due date (e.g. Nov 25, 11:59 PM)"
+              placeholderTextColor={t.textMuted}
+              value={newAssignDue}
+              onChangeText={setNewAssignDue}
+            />
+            <View style={styles.dualInputsRow}>
+              <TextInput
+                style={[
+                  styles.modalInput,
+                  {
+                    flex: 1,
+                    backgroundColor: t.inputBg,
+                    borderColor: t.inputBorder,
+                    color: t.textPrimary,
+                  },
+                ]}
+                placeholder="Weight (15%)"
+                placeholderTextColor={t.textMuted}
+                value={newAssignWeight}
+                onChangeText={setNewAssignWeight}
+              />
+              <TextInput
+                style={[
+                  styles.modalInput,
+                  {
+                    flex: 1,
+                    backgroundColor: t.inputBg,
+                    borderColor: t.inputBorder,
+                    color: t.textPrimary,
+                  },
+                ]}
+                keyboardType="number-pad"
+                placeholder="Max Marks (100)"
+                placeholderTextColor={t.textMuted}
+                value={newAssignMaxMarks}
+                onChangeText={(v) => setNewAssignMaxMarks(v.replace(/[^0-9]/g, ''))}
+              />
+            </View>
             <View style={styles.modalActions}>
               <TouchableOpacity
                 style={styles.modalCancelBtn}
                 onPress={() => setAssignModalVisible(false)}
               >
-                <Text style={styles.modalCancelText}>Cancel</Text>
+                <Text style={[styles.modalCancelText, { color: t.textSecondary }]}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.modalPrimaryBtn, { backgroundColor: '#4B41E1' }]}
+                style={[styles.modalPrimaryBtn, { backgroundColor: t.indigoSolid }]}
                 onPress={handlePushAssignment}
               >
                 <Text style={styles.modalPrimaryText}>Push Now</Text>
@@ -531,11 +1230,9 @@ export default function TeacherCoursesScreen() {
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: '#F8F9FF' },
+  root: { flex: 1 },
 
-  // Header
   header: {
-    backgroundColor: '#F8F9FF',
     paddingTop: 46,
     paddingHorizontal: 20,
     paddingBottom: 12,
@@ -543,79 +1240,55 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(226, 232, 240, 0.7)',
   },
   headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   avatarCircle: {
     width: 38,
     height: 38,
     borderRadius: 19,
-    backgroundColor: '#006947',
     borderWidth: 2,
-    borderColor: 'rgba(0, 105, 71, 0.2)',
     alignItems: 'center',
     justifyContent: 'center',
   },
   avatarText: { fontSize: 14, fontWeight: '800', color: '#FFFFFF' },
-  portalKicker: { fontSize: 11, fontWeight: '500', color: '#3D4A42' },
-  portalTitle: { fontSize: 17, fontWeight: '800', color: '#0B1C30', letterSpacing: -0.3 },
-  tuneBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: '#EFF4FF',
-  },
+  portalKicker: { fontSize: 10, fontWeight: '700', letterSpacing: 0.7 },
+  portalTitle: { fontSize: 17, fontWeight: '800', letterSpacing: -0.3 },
+  activeTargetBadge: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 999 },
+  activeTargetText: { fontSize: 11, fontWeight: '800' },
 
-  scrollContent: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 110, gap: 16 },
+  scrollContent: { paddingHorizontal: 20, paddingTop: 14, paddingBottom: 115, gap: 15 },
 
-  // Title Section
-  titleSection: { gap: 4 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
-  pageTitle: { fontSize: 23, fontWeight: '800', color: '#0B1C30', letterSpacing: -0.4, flexShrink: 1 },
-  semesterPill: {
+  titleSection: { gap: 3 },
+  pageTitle: { fontSize: 23, fontWeight: '800', letterSpacing: -0.4 },
+  pageSubtitle: { fontSize: 12 },
+
+  filterGroup: { gap: 6 },
+  filterKicker: { fontSize: 10, fontWeight: '800', letterSpacing: 0.8 },
+  subjectFilterStrip: { gap: 8, paddingVertical: 2 },
+  subjectChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 6,
-    backgroundColor: '#E5EEFF',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  semesterDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: '#006947' },
-  semesterPillText: { fontSize: 11, fontWeight: '700', color: '#006947' },
-  pageSubtitle: { fontSize: 12, color: '#3D4A42' },
-
-  // Category Filter Pills
-  categoryStrip: { gap: 8, paddingVertical: 2 },
-  categoryChip: {
-    paddingHorizontal: 16,
-    paddingVertical: 7,
-    borderRadius: 999,
-    backgroundColor: '#FFFFFF',
+    gap: 7,
+    paddingHorizontal: 13,
+    paddingVertical: 8,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.45)',
   },
-  categoryChipActive: { backgroundColor: '#006947', borderColor: '#006947' },
-  categoryChipText: { fontSize: 12, fontWeight: '600', color: '#3D4A42' },
-  categoryChipTextActive: { color: '#FFFFFF', fontWeight: '700' },
+  subjectChipCode: { fontSize: 12, fontWeight: '700' },
+  subjectYearPill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
+  subjectYearText: { fontSize: 10, fontWeight: '800' },
 
-  // Bento Dual Action Cards
   bentoGrid: { flexDirection: 'row', gap: 12 },
   bentoCard: {
     flex: 1,
-    backgroundColor: '#FFFFFF',
     borderRadius: 20,
     padding: 14,
     borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.35)',
     justifyContent: 'space-between',
     shadowColor: '#0F172A',
     shadowOffset: { width: 0, height: 4 },
     shadowOpacity: 0.04,
     shadowRadius: 10,
-    elevation: 2,
   },
   bentoIconBox: {
     width: 40,
@@ -625,27 +1298,16 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     marginBottom: 10,
   },
-  bentoTitle: { fontSize: 15, fontWeight: '700', color: '#0B1C30', lineHeight: 20 },
-  bentoSub: { fontSize: 11, color: '#3D4A42', marginTop: 2 },
-  bentoFooter: {
-    marginTop: 12,
-    paddingTop: 10,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(229, 238, 255, 0.8)',
-    gap: 8,
-  },
-  targetRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  targetLabel: { fontSize: 11, color: '#3D4A42', fontWeight: '500' },
-  codeChipPrimary: { backgroundColor: '#E5EEFF', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
-  codeChipPrimaryText: { fontSize: 10, fontWeight: '700', color: '#006947' },
-  codeChipMuted: { backgroundColor: '#E5EEFF', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 5 },
-  codeChipMutedText: { fontSize: 10, fontWeight: '600', color: '#3D4A42' },
-  rubricRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  rubricActive: { fontSize: 11, fontWeight: '800', color: '#4B41E1' },
+  bentoTitle: { fontSize: 15, fontWeight: '700', lineHeight: 20 },
+  bentoSub: { fontSize: 11, marginTop: 2 },
+  bentoFooter: { marginTop: 12, paddingTop: 10, borderTopWidth: 1, gap: 8 },
+  targetRow: { flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'wrap' },
+  targetLabel: { fontSize: 11, fontWeight: '500' },
+  codeChipPrimary: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 },
+  codeChipPrimaryText: { fontSize: 10, fontWeight: '800' },
   bentoPrimaryBtn: {
     height: 36,
     borderRadius: 10,
-    backgroundColor: '#006947',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -654,7 +1316,6 @@ const styles = StyleSheet.create({
   bentoSecondaryBtn: {
     height: 36,
     borderRadius: 10,
-    backgroundColor: '#4B41E1',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -662,156 +1323,116 @@ const styles = StyleSheet.create({
   },
   bentoBtnText: { fontSize: 11, fontWeight: '700', color: '#FFFFFF' },
 
-  // Section Headers
+  categoryStrip: { gap: 8, paddingVertical: 2 },
+  categoryChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  categoryChipText: { fontSize: 12, fontWeight: '600' },
+
   sectionBlock: { gap: 10 },
   sectionHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   sectionTitleGroup: { flexDirection: 'row', alignItems: 'center', gap: 7, flex: 1 },
-  sectionTitle: { fontSize: 15, fontWeight: '700', color: '#0B1C30' },
-  courseDropdownPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    backgroundColor: '#EFF4FF',
-    paddingHorizontal: 10,
-    paddingVertical: 5,
-    borderRadius: 999,
-  },
-  courseDropdownText: { fontSize: 11, fontWeight: '700', color: '#006947' },
-  viewHistoryLink: { fontSize: 11, fontWeight: '700', color: '#006947' },
+  sectionTitle: { fontSize: 15, fontWeight: '800' },
+  sectionSubMuted: { fontSize: 11, fontWeight: '600' },
 
-  // Material Cards
-  materialCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 18,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.35)',
-  },
+  emptyBox: { borderRadius: 16, padding: 16, borderWidth: 1, alignItems: 'center' },
+  emptyBoxText: { fontSize: 12, textAlign: 'center' },
+
+  materialCard: { borderRadius: 18, padding: 14, borderWidth: 1 },
   materialTop: { flexDirection: 'row', gap: 12 },
   pdfIconBox: {
     width: 44,
     height: 44,
     borderRadius: 12,
-    backgroundColor: 'rgba(255, 218, 214, 0.5)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  materialMetaRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
-  materialCourse: { fontSize: 10, fontWeight: '800', letterSpacing: 0.4 },
-  newTodayPill: {
-    backgroundColor: 'rgba(130, 249, 193, 0.45)',
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 999,
+  materialMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
   },
-  newTodayText: { fontSize: 10, fontWeight: '700', color: '#006947' },
-  dateMutedText: { fontSize: 10, fontWeight: '600', color: '#3D4A42' },
-  materialTitle: { fontSize: 14, fontWeight: '700', color: '#0B1C30', marginTop: 3 },
-  materialSub: { fontSize: 11, color: '#3D4A42', marginTop: 3 },
+  materialCourse: { fontSize: 10, fontWeight: '800', letterSpacing: 0.4 },
+  newTodayPill: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
+  newTodayText: { fontSize: 10, fontWeight: '800' },
+  materialTitle: { fontSize: 14, fontWeight: '700', marginTop: 3 },
+  materialSub: { fontSize: 11, marginTop: 3 },
   materialFooter: {
     marginTop: 12,
     paddingTop: 10,
     borderTopWidth: 1,
-    borderTopColor: 'rgba(229, 238, 255, 0.8)',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
   downloadStats: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  downloadText: { fontSize: 11, color: '#3D4A42' },
-  downloadBold: { fontWeight: '800', color: '#0B1C30' },
-  materialActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  editLinkBtn: { paddingHorizontal: 8, paddingVertical: 4 },
-  editLinkText: { fontSize: 11, fontWeight: '600', color: '#3D4A42' },
+  downloadText: { fontSize: 11 },
+  downloadBold: { fontWeight: '800' },
   viewsBtn: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 4,
-    backgroundColor: '#EFF4FF',
     paddingHorizontal: 10,
     paddingVertical: 5,
     borderRadius: 8,
   },
-  viewsBtnText: { fontSize: 11, fontWeight: '700', color: '#006947' },
+  viewsBtnText: { fontSize: 11, fontWeight: '700' },
 
-  // Assignment Cards
-  assignmentCard: {
-    backgroundColor: '#FFFFFF',
-    borderRadius: 22,
-    padding: 16,
-    borderWidth: 1,
-    borderColor: 'rgba(188, 202, 192, 0.4)',
-    gap: 12,
+  assignmentCard: { borderRadius: 20, padding: 15, borderWidth: 1, gap: 11 },
+  assignTopRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
   },
-  assignTopRow: { flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 10 },
-  activeWindowPill: {
+  statusPill: {
     alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: '#ECFDF5',
     borderWidth: 1,
-    borderColor: '#A7F3D0',
     paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 999,
   },
-  activeWindowDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: '#006947' },
-  activeWindowText: { fontSize: 10, fontWeight: '800', color: '#065F46' },
-  closedPill: {
-    alignSelf: 'flex-start',
-    backgroundColor: '#E5EEFF',
-    paddingHorizontal: 9,
-    paddingVertical: 3,
-    borderRadius: 999,
-  },
-  closedPillText: { fontSize: 10, fontWeight: '700', color: '#3D4A42' },
-  assignTitle: { fontSize: 15, fontWeight: '800', color: '#0B1C30', marginTop: 6, lineHeight: 21 },
+  statusDot: { width: 6, height: 6, borderRadius: 3 },
+  statusPillText: { fontSize: 10, fontWeight: '800' },
+  assignTitle: { fontSize: 15, fontWeight: '800', marginTop: 6, lineHeight: 20 },
   weightBox: {
-    backgroundColor: '#EFF4FF',
     paddingHorizontal: 10,
     paddingVertical: 6,
     borderRadius: 10,
     alignItems: 'flex-end',
   },
-  weightLabel: { fontSize: 9, fontWeight: '800', color: '#3D4A42' },
-  weightVal: { fontSize: 12, fontWeight: '800', color: '#006947', marginTop: 1 },
+  weightLabel: { fontSize: 9, fontWeight: '800' },
+  weightVal: { fontSize: 12, fontWeight: '800', marginTop: 1 },
   dueBanner: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 7,
-    backgroundColor: 'rgba(255, 218, 214, 0.45)',
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 12,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 11,
   },
-  dueBannerText: { fontSize: 11, fontWeight: '700', color: '#BA1A1A' },
-  progressCard: {
-    backgroundColor: 'rgba(239, 244, 255, 0.7)',
-    borderRadius: 14,
-    padding: 12,
-    gap: 8,
-  },
+  dueBannerText: { fontSize: 11, fontWeight: '700' },
+  progressCard: { borderRadius: 14, padding: 12, gap: 7 },
   progressTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  progressSubmitted: { fontSize: 12, fontWeight: '700', color: '#0B1C30' },
-  progressPct: { fontSize: 12, fontWeight: '800', color: '#006947' },
-  progressTrack: {
-    height: 8,
-    backgroundColor: '#E5EEFF',
-    borderRadius: 4,
-    overflow: 'hidden',
-  },
-  progressFill: { height: '100%', backgroundColor: '#006947', borderRadius: 4 },
-  progressLegendRow: { flexDirection: 'row', justifyContent: 'space-between', paddingTop: 2 },
-  legendItem: { flexDirection: 'row', alignItems: 'center', gap: 5 },
-  dotSmall: { width: 7, height: 7, borderRadius: 4 },
-  legendText: { fontSize: 11, color: '#3D4A42', fontWeight: '500' },
+  progressSubmitted: { fontSize: 12, fontWeight: '700' },
+  progressPct: { fontSize: 12, fontWeight: '800' },
+  progressTrack: { height: 7, borderRadius: 4, overflow: 'hidden' },
+  progressFill: { height: '100%', borderRadius: 4 },
+  progressLegendRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
+  legendText: { fontSize: 11, fontWeight: '500' },
+  avgText: { fontSize: 11, fontWeight: '800' },
   assignBtnRow: { flexDirection: 'row', gap: 8 },
   gradeBtn: {
     flex: 1,
     height: 40,
     borderRadius: 11,
-    backgroundColor: '#006947',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
@@ -822,96 +1443,127 @@ const styles = StyleSheet.create({
     flex: 1,
     height: 40,
     borderRadius: 11,
-    backgroundColor: '#E5EEFF',
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 6,
   },
-  reminderBtnText: { fontSize: 11, fontWeight: '700', color: '#0B1C30' },
-  evaluatedStrip: {
-    backgroundColor: 'rgba(239, 244, 255, 0.7)',
-    borderRadius: 14,
-    padding: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-  },
-  evaluatedLeft: { flexDirection: 'row', alignItems: 'center', gap: 7 },
-  evaluatedText: { fontSize: 12, fontWeight: '600', color: '#0B1C30' },
-  classAvgText: { fontSize: 12, fontWeight: '800', color: '#006947' },
-  closedFooter: { flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 12 },
-  downloadCsvText: { fontSize: 11, fontWeight: '600', color: '#3D4A42' },
-  analyticsPill: { backgroundColor: '#EFF4FF', paddingHorizontal: 11, paddingVertical: 5, borderRadius: 8 },
-  analyticsPillText: { fontSize: 11, fontWeight: '800', color: '#006947' },
-
-  // Bottom Nav
-  bottomNav: {
-    position: 'absolute',
-    bottom: 0,
-    left: 0,
-    right: 0,
-    flexDirection: 'row',
-    justifyContent: 'space-around',
-    alignItems: 'center',
-    backgroundColor: 'rgba(255, 255, 255, 0.96)',
-    paddingTop: 10,
-    paddingBottom: 22,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(226, 232, 240, 0.8)',
-  },
-  navItem: { alignItems: 'center', justifyContent: 'center', gap: 3 },
-  navActivePill: {
-    width: 40,
-    height: 28,
-    borderRadius: 14,
-    backgroundColor: 'rgba(130, 249, 193, 0.5)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  navLabel: { fontSize: 11, fontWeight: '500', color: '#3D4A42' },
-  navLabelActive: { fontSize: 11, fontWeight: '700', color: '#006947' },
-  chatUnreadDot: {
-    position: 'absolute',
-    top: -1,
-    right: -3,
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: '#4B41E1',
-    borderWidth: 1.5,
-    borderColor: '#FFFFFF',
-  },
+  reminderBtnText: { fontSize: 11, fontWeight: '700' },
 
   // Modals
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(11, 28, 48, 0.5)',
-    justifyContent: 'center',
-    padding: 20,
+  modalBackdrop: { flex: 1, justifyContent: 'center', padding: 18 },
+  modalCard: { borderRadius: 22, padding: 20 },
+  reviewModalCard: { borderRadius: 22, padding: 18, maxHeight: '86%' },
+  modalHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    gap: 10,
+    marginBottom: 12,
   },
-  modalCard: { backgroundColor: '#FFFFFF', borderRadius: 22, padding: 20 },
-  modalTitle: { fontSize: 17, fontWeight: '800', color: '#0B1C30' },
-  modalSub: { fontSize: 12, color: '#3D4A42', marginTop: 4, marginBottom: 14 },
-  modalInput: {
-    backgroundColor: '#EFF4FF',
+  closeCircle: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  reviewKicker: { fontSize: 10, fontWeight: '800', letterSpacing: 0.7, marginBottom: 2 },
+  modalTitle: { fontSize: 17, fontWeight: '800' },
+  modalSub: { fontSize: 12, marginTop: 4, marginBottom: 14 },
+  formatRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  formatChip: {
+    flex: 1,
+    paddingVertical: 8,
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#BCCAC0',
+    alignItems: 'center',
+  },
+  formatChipText: { fontSize: 12, fontWeight: '800' },
+  dualInputsRow: { flexDirection: 'row', gap: 8 },
+  modalInput: {
+    borderWidth: 1,
     borderRadius: 12,
     paddingHorizontal: 14,
-    height: 46,
-    fontSize: 14,
-    color: '#0B1C30',
-    marginBottom: 16,
+    height: 44,
+    fontSize: 13,
+    marginBottom: 14,
   },
   modalActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10 },
   modalCancelBtn: { paddingVertical: 10, paddingHorizontal: 16 },
-  modalCancelText: { color: '#3D4A42', fontWeight: '700' },
-  modalPrimaryBtn: {
-    backgroundColor: '#006947',
-    paddingVertical: 10,
-    paddingHorizontal: 18,
-    borderRadius: 12,
-  },
+  modalCancelText: { fontWeight: '700' },
+  modalPrimaryBtn: { paddingVertical: 10, paddingHorizontal: 18, borderRadius: 12 },
   modalPrimaryText: { color: '#FFFFFF', fontWeight: '700' },
+
+  reviewFilterRow: { gap: 7, paddingBottom: 10 },
+  reviewFilterChip: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+  },
+  reviewFilterText: { fontSize: 11, fontWeight: '700' },
+  reviewList: { maxHeight: 350 },
+  submissionCard: {
+    borderRadius: 14,
+    borderWidth: 1,
+    padding: 12,
+    marginBottom: 9,
+    gap: 7,
+  },
+  submissionTop: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  submissionName: { fontSize: 14, fontWeight: '700' },
+  submissionRoll: { fontSize: 11, marginTop: 1 },
+  subStatusPill: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999 },
+  subStatusText: { fontSize: 11, fontWeight: '800' },
+  fileAttachmentRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  fileAttachmentText: { fontSize: 11, fontWeight: '700' },
+  remarkText: { fontSize: 12, lineHeight: 17 },
+  submissionActions: { flexDirection: 'row', justifyContent: 'flex-end', marginTop: 2 },
+  subActionBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+  },
+  subActionText: { fontSize: 11, fontWeight: '700' },
+
+  inlineGradeBox: { gap: 8, marginTop: 4 },
+  inlineMarksRow: { flexDirection: 'row', gap: 8 },
+  marksInput: {
+    width: 78,
+    height: 38,
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    fontSize: 13,
+    fontWeight: '700',
+    textAlign: 'center',
+  },
+  remarkInput: {
+    flex: 1,
+    height: 38,
+    borderWidth: 1,
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    fontSize: 12,
+  },
+  inlineGradeActions: { flexDirection: 'row', justifyContent: 'flex-end', gap: 10 },
+  inlineCancelBtn: { paddingVertical: 7, paddingHorizontal: 10 },
+  inlineCancelText: { fontSize: 12, fontWeight: '700' },
+  inlineSaveBtn: { paddingVertical: 7, paddingHorizontal: 14, borderRadius: 9 },
+  inlineSaveText: { fontSize: 12, fontWeight: '700', color: '#FFFFFF' },
+
+  reviewFooter: { borderTopWidth: 1, paddingTop: 12, marginTop: 8 },
+  toggleCloseBtn: {
+    height: 40,
+    borderRadius: 11,
+    borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  toggleCloseText: { fontSize: 12, fontWeight: '700' },
 });

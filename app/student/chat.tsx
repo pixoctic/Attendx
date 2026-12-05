@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useCallback, useMemo, useRef } from 'react';
 import {
   View,
   Text,
@@ -8,557 +8,573 @@ import {
   Modal,
   TextInput,
   Alert,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
-import { Feather } from '@expo/vector-icons';
+import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
+import { useFocusEffect } from 'expo-router';
+import * as SecureStore from 'expo-secure-store';
+import { useTheme, getColors } from '../../lib/ThemeContext';
+import {
+  ChatThread,
+  OfficeHoursState,
+  getThreadsForStudent,
+  sendChatMessage,
+  markThreadRead,
+  getOfficeHours,
+} from '../../lib/chatStore';
+import { STUDENT_DIRECTORY } from '../../lib/teacherData';
 
-type ChatTab = 'Professors & TAs' | 'Course Channels';
-
-interface FacultyMember {
-  id: string;
-  initials: string;
-  name: string;
-  dept: string;
-  bgColor: string;
-  textColor: string;
-  statusColor: string;
-  statusLabel: string;
-}
-
-interface ChatThread {
-  id: string;
-  category: ChatTab;
-  initials: string;
-  name: string;
-  subtitle: string;
-  senderPrefix?: string;
-  lastMessage: string;
-  time: string;
-  unreadCount: number;
-  avatarBg: string;
-  avatarBorder: string;
-  avatarText: string;
-  statusDot?: string;
-}
-
-const FACULTY_LIST: FacultyMember[] = [
-  {
-    id: 'f1',
-    initials: 'PH',
-    name: 'Prof. Henderson',
-    dept: 'Data Struct.',
-    bgColor: '#10B981',
-    textColor: '#FFFFFF',
-    statusColor: '#10B981',
-    statusLabel: 'Available for doubts (Room 304)',
-  },
-  {
-    id: 'f2',
-    initials: 'AV',
-    name: 'Dr. Vance',
-    dept: 'Networks',
-    bgColor: '#4F46E5',
-    textColor: '#FFFFFF',
-    statusColor: '#FBBF24',
-    statusLabel: 'Currently in Lecture',
-  },
-  {
-    id: 'f3',
-    initials: 'SJ',
-    name: 'TA Sarah J.',
-    dept: 'OS Lab',
-    bgColor: '#F43F5E',
-    textColor: '#FFFFFF',
-    statusColor: '#10B981',
-    statusLabel: 'Available in Lab 2B',
-  },
-  {
-    id: 'f4',
-    initials: 'CS Dept',
-    name: 'Help Desk',
-    dept: 'Admin',
-    bgColor: '#E2E8F0',
-    textColor: '#475569',
-    statusColor: '#CBD5E1',
-    statusLabel: 'Offline • Opens 9:00 AM',
-  },
-];
-
-const INITIAL_THREADS: ChatThread[] = [
-  {
-    id: 't1',
-    category: 'Professors & TAs',
-    initials: 'PH',
-    name: 'Prof. Henderson',
-    subtitle: 'Data Structures • CS201',
-    lastMessage: 'Regarding the project guidelines, you can use either C++ or Python 3.11.',
-    time: '10:14 AM',
-    unreadCount: 1,
-    avatarBg: '#ECFDF5',
-    avatarBorder: '#D1FAE5',
-    avatarText: '#047857',
-    statusDot: '#10B981',
-  },
-  {
-    id: 't2',
-    category: 'Course Channels',
-    initials: '#',
-    name: 'CS301 Course Group',
-    subtitle: 'Algorithms Peer Channel',
-    senderPrefix: 'Marcus: ',
-    lastMessage: 'Has anyone verified question 4 on page 82?',
-    time: '09:45 AM',
-    unreadCount: 0,
-    avatarBg: '#FFFBEB',
-    avatarBorder: '#FEF3C7',
-    avatarText: '#B45309',
-  },
-  {
-    id: 't3',
-    category: 'Professors & TAs',
-    initials: 'SJ',
-    name: 'TA Sarah Jenkins',
-    subtitle: 'Operating Systems Lab',
-    lastMessage: 'Your lab 3 evaluation is updated. Good job on the fork implementation!',
-    time: 'Yesterday',
-    unreadCount: 0,
-    avatarBg: '#FFF1F2',
-    avatarBorder: '#FFE4E6',
-    avatarText: '#BE123C',
-    statusDot: '#10B981',
-  },
-  {
-    id: 't4',
-    category: 'Professors & TAs',
-    initials: 'AV',
-    name: 'Dr. Aris Vance',
-    subtitle: 'Computer Networks',
-    lastMessage: 'Office hours shifted to 3:00 PM today in Room 210.',
-    time: '2 days ago',
-    unreadCount: 0,
-    avatarBg: '#EEF2FF',
-    avatarBorder: '#E0E7FF',
-    avatarText: '#4338CA',
-    statusDot: '#FBBF24',
-  },
-];
+type ChatTab = 'All' | 'Faculty 1-on-1' | 'Groups';
 
 export default function ChatScreen() {
-  const [activeTab, setActiveTab] = useState<ChatTab>('Professors & TAs');
-  const [threads, setThreads] = useState<ChatThread[]>(INITIAL_THREADS);
-  const [selectedThread, setSelectedThread] = useState<ChatThread | null>(null);
-  const [replyText, setReplyText] = useState('');
+  const { isDark } = useTheme();
+  const colors = getColors(isDark);
 
-  // Show all threads on default view to match reference design, or filter when switching to Course Channels
-  const displayedThreads =
-    activeTab === 'Professors & TAs'
-      ? threads
-      : threads.filter((t) => t.category === 'Course Channels');
+  const [activeTab, setActiveTab] = useState<ChatTab>('All');
+  const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [officeHours, setOfficeHours] = useState<OfficeHoursState>({
+    isOpen: true,
+    room: 'Room 304',
+    teacherName: 'Prof. Dr. Henderson',
+    hoursLabel: 'Accepting walk-ins till 4:00 PM',
+  });
+  const [studentMeta, setStudentMeta] = useState({
+    id: 'alex',
+    name: 'Alex Chen',
+    rollNo: 'CS-2024-88',
+  });
 
-  const handleMarkAllRead = () => {
-    setThreads((prev) => prev.map((t) => ({ ...t, unreadCount: 0 })));
+  const [openThreadId, setOpenThreadId] = useState<string | null>(null);
+  const [draftText, setDraftText] = useState('');
+  const scrollRef = useRef<ScrollView | null>(null);
+
+  const loadChat = useCallback(async () => {
+    const storedUserId = await SecureStore.getItemAsync('student_userId');
+    const matched =
+      STUDENT_DIRECTORY.find(
+        (s) =>
+          s.id.toLowerCase() === (storedUserId || '').toLowerCase() ||
+          s.rollNo.toLowerCase() === (storedUserId || '').toLowerCase()
+      ) || STUDENT_DIRECTORY[0];
+
+    const subjectCodes = Object.keys(matched.subjectAttendance);
+    setStudentMeta({ id: matched.id, name: matched.name, rollNo: matched.rollNo });
+
+    const [studentThreads, office] = await Promise.all([
+      getThreadsForStudent({
+        studentId: matched.id,
+        year: matched.year,
+        subjectCodes,
+      }),
+      getOfficeHours(),
+    ]);
+
+    setThreads(studentThreads);
+    setOfficeHours(office);
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadChat();
+    }, [loadChat])
+  );
+
+  const displayedThreads = useMemo(() => {
+    return threads
+      .filter((th) => {
+        if (activeTab === 'Faculty 1-on-1') return th.kind === 'direct';
+        if (activeTab === 'Groups') return th.kind !== 'direct';
+        return true;
+      })
+      .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
+  }, [threads, activeTab]);
+
+  const openThread = useMemo(
+    () => threads.find((th) => th.id === openThreadId) || null,
+    [threads, openThreadId]
+  );
+
+  const handleOpenThread = async (threadId: string) => {
+    await markThreadRead(threadId, 'student');
+    await loadChat();
+    setDraftText('');
+    setOpenThreadId(threadId);
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: false }), 60);
   };
 
-  const handleOpenThread = (thread: ChatThread) => {
-    setThreads((prev) =>
-      prev.map((t) => (t.id === thread.id ? { ...t, unreadCount: 0 } : t))
-    );
-    setSelectedThread(thread);
+  const handleMarkAllRead = async () => {
+    for (const th of threads) {
+      if (th.unreadForStudent > 0) {
+        await markThreadRead(th.id, 'student');
+      }
+    }
+    await loadChat();
   };
 
-  const handleSendReply = () => {
-    if (!replyText.trim() || !selectedThread) return;
-    setThreads((prev) =>
-      prev.map((t) =>
-        t.id === selectedThread.id
-          ? { ...t, senderPrefix: 'You: ', lastMessage: replyText.trim(), time: 'Just now' }
-          : t
-      )
-    );
-    setReplyText('');
-    setSelectedThread(null);
+  const handleSend = async () => {
+    const clean = draftText.trim();
+    if (!openThread || !clean) return;
+    await sendChatMessage({
+      threadId: openThread.id,
+      senderRole: 'student',
+      senderName: `${studentMeta.name} (${studentMeta.rollNo})`,
+      text: clean,
+    });
+    setDraftText('');
+    await loadChat();
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 80);
   };
+
+  const getThreadDisplayTitle = (th: ChatThread) =>
+    th.kind === 'direct' ? officeHours.teacherName : th.title;
+
+  const getThreadDisplaySub = (th: ChatThread) =>
+    th.kind === 'direct'
+      ? `Direct Faculty Chat • ${officeHours.room}`
+      : th.subtitle;
+
+  const myBubbleBg = isDark ? '#1D4ED8' : '#DBEAFE';
+  const myBubbleText = isDark ? '#FFFFFF' : '#0F172A';
+  const otherBubbleBg = isDark ? '#141417' : '#FFFFFF';
+  const chatCanvasBg = isDark ? '#050507' : '#F1F5F9';
 
   return (
-    <View style={styles.screenWrapper}>
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+    <View style={[styles.screenWrapper, { backgroundColor: colors.bg }]}>
+      <ScrollView
+        contentContainerStyle={[styles.scrollContent, { backgroundColor: colors.bg }]}
+        showsVerticalScrollIndicator={false}
+      >
         {/* Screen Header */}
         <View style={styles.headerSection}>
-          <Text style={styles.screenTitle}>Academic Chat</Text>
-          <Text style={styles.screenSubtitle}>Connect with professors & study groups</Text>
+          <Text style={[styles.screenTitle, { color: colors.textPrimary }]}>Academic Chat</Text>
+          <Text style={[styles.screenSubtitle, { color: colors.textSecondary }]}>
+            Official class channel, subject groups & direct faculty doubts
+          </Text>
         </View>
 
         {/* Segmented Control Tabs */}
-        <View style={styles.segmentedContainer}>
-          <TouchableOpacity
-            style={[styles.segmentBtn, activeTab === 'Professors & TAs' && styles.segmentBtnActive]}
-            onPress={() => setActiveTab('Professors & TAs')}
-          >
-            <Text style={[styles.segmentText, activeTab === 'Professors & TAs' && styles.segmentTextActive]}>
-              Professors & TAs
-            </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.segmentBtn, activeTab === 'Course Channels' && styles.segmentBtnActive]}
-            onPress={() => setActiveTab('Course Channels')}
-          >
-            <Text style={[styles.segmentText, activeTab === 'Course Channels' && styles.segmentTextActive]}>
-              Course Channels
-            </Text>
-          </TouchableOpacity>
-        </View>
-
-        {/* Available Faculty Horizontal Rail */}
-        <View style={styles.facultySection}>
-          <View style={styles.sectionHeaderRow}>
-            <Text style={styles.sectionLabel}>AVAILABLE FACULTY</Text>
-            <TouchableOpacity
-              onPress={() =>
-                Alert.alert(
-                  'Faculty Office Hours',
-                  '• Prof. Henderson: Mon/Wed 2–4 PM (Room 304)\n• Dr. Vance: Tue/Thu 3–4 PM (Room 210)\n• TA Sarah Jenkins: Fri 1–3 PM (Lab 2B)'
-                )
-              }
-            >
-              <Text style={styles.sectionActionLink}>View Office Hours</Text>
-            </TouchableOpacity>
-          </View>
-
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.facultyRail}
-          >
-            {FAULTS_OR_FACULTY(FACULTY_LIST).map((fac) => (
+        <View style={[styles.segmentedContainer, { backgroundColor: colors.chipBg }]}>
+          {(['All', 'Groups', 'Faculty 1-on-1'] as ChatTab[]).map((tab) => {
+            const active = activeTab === tab;
+            return (
               <TouchableOpacity
-                key={fac.id}
-                style={styles.facultyItem}
-                activeOpacity={0.8}
-                onPress={() => Alert.alert(fac.name, fac.statusLabel)}
+                key={tab}
+                style={[
+                  styles.segmentBtn,
+                  active && styles.segmentBtnActive,
+                  active && { backgroundColor: colors.cardBg },
+                ]}
+                onPress={() => setActiveTab(tab)}
               >
-                <View style={styles.facultyAvatarContainer}>
-                  <View style={[styles.facultyCircle, { backgroundColor: fac.bgColor }]}>
-                    <Text
-                      style={[
-                        styles.facultyInitials,
-                        { color: fac.textColor, fontSize: fac.initials.length > 2 ? 11 : 14 },
-                      ]}
-                    >
-                      {fac.initials}
-                    </Text>
-                  </View>
-                  <View style={[styles.facultyStatusDot, { backgroundColor: fac.statusColor }]} />
-                </View>
-                <Text style={styles.facultyName} numberOfLines={1}>
-                  {fac.name}
-                </Text>
-                <Text style={styles.facultyDept} numberOfLines={1}>
-                  {fac.dept}
+                <Text
+                  style={[
+                    styles.segmentText,
+                    { color: active ? colors.accent : colors.textSecondary },
+                    active && { fontWeight: '700' },
+                  ]}
+                >
+                  {tab}
                 </Text>
               </TouchableOpacity>
-            ))}
-          </ScrollView>
+            );
+          })}
         </View>
+
+        {/* Live Faculty Office Hours Strip (Synced from Teacher Chat) */}
+        <TouchableOpacity
+          activeOpacity={0.85}
+          style={[
+            styles.officeBanner,
+            { backgroundColor: colors.cardBg, borderColor: colors.cardBorder },
+          ]}
+          onPress={() =>
+            Alert.alert(
+              officeHours.teacherName,
+              `Status: ${officeHours.isOpen ? 'Open' : 'Closed'}\nLocation: ${officeHours.room}\n${officeHours.hoursLabel}`
+            )
+          }
+        >
+          <View style={styles.officeLeft}>
+            <View
+              style={[
+                styles.officeAvatar,
+                { backgroundColor: colors.accentLight, borderColor: colors.accentBorder },
+              ]}
+            >
+              <Text style={[styles.officeAvatarText, { color: colors.accent }]}>PH</Text>
+              <View
+                style={[
+                  styles.officeDot,
+                  {
+                    backgroundColor: officeHours.isOpen ? '#10B981' : '#EF4444',
+                    borderColor: colors.cardBg,
+                  },
+                ]}
+              />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.officeName, { color: colors.textPrimary }]}>
+                {officeHours.teacherName}
+              </Text>
+              <Text style={[styles.officeMeta, { color: colors.textSecondary }]}>
+                Office Hours: {officeHours.isOpen ? `Open • ${officeHours.room}` : 'Closed'}
+              </Text>
+            </View>
+          </View>
+          <View
+            style={[
+              styles.officeStatusPill,
+              {
+                backgroundColor: officeHours.isOpen ? colors.successBg : colors.dangerBg,
+                borderColor: officeHours.isOpen ? colors.successBorder : colors.dangerBorder,
+              },
+            ]}
+          >
+            <Text
+              style={[
+                styles.officeStatusText,
+                { color: officeHours.isOpen ? colors.successText : colors.dangerText },
+              ]}
+            >
+              {officeHours.isOpen ? 'Available' : 'Busy'}
+            </Text>
+          </View>
+        </TouchableOpacity>
 
         {/* Recent Conversations Header */}
         <View style={styles.conversationsHeaderRow}>
-          <Text style={styles.sectionLabel}>RECENT CONVERSATIONS</Text>
+          <Text style={[styles.sectionLabel, { color: colors.textMuted }]}>
+            CONVERSATIONS ({displayedThreads.length})
+          </Text>
           <TouchableOpacity onPress={handleMarkAllRead}>
-            <Text style={styles.sectionActionLink}>Mark all read</Text>
+            <Text style={[styles.sectionActionLink, { color: colors.accent }]}>Mark all read</Text>
           </TouchableOpacity>
         </View>
 
-        {/* Chat Thread Cards */}
+        {/* Synced Chat Thread Cards */}
         <View style={styles.threadsList}>
-          {displayedThreads.map((thread) => (
-            <TouchableOpacity
-              key={thread.id}
-              activeOpacity={0.85}
-              onPress={() => handleOpenThread(thread)}
-              style={styles.threadCard}
-            >
-              {/* Left Avatar Box */}
-              <View style={styles.threadAvatarWrapper}>
-                <View
-                  style={[
-                    styles.threadAvatarBox,
-                    { backgroundColor: thread.avatarBg, borderColor: thread.avatarBorder },
-                  ]}
-                >
-                  <Text style={[styles.threadAvatarText, { color: thread.avatarText }]}>
-                    {thread.initials}
-                  </Text>
-                </View>
-                {thread.statusDot && (
-                  <View style={[styles.threadStatusDot, { backgroundColor: thread.statusDot }]} />
-                )}
-              </View>
+          {displayedThreads.map((th) => {
+            const lastMsg = th.messages[th.messages.length - 1];
+            const isMine = lastMsg?.senderRole === 'student';
+            const preview = lastMsg
+              ? isMine
+                ? `You: ${lastMsg.text}`
+                : `${lastMsg.senderName.split(' ')[0]}: ${lastMsg.text}`
+              : 'Tap to start messaging';
 
-              {/* Right Content */}
-              <View style={styles.threadContentCol}>
-                <View style={styles.threadTitleRow}>
-                  <Text style={styles.threadName} numberOfLines={1}>
-                    {thread.name}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.threadTime,
-                      thread.unreadCount > 0 && styles.threadTimeUnread,
-                    ]}
-                  >
-                    {thread.time}
-                  </Text>
-                </View>
+            const isOfficial = th.kind === 'class_teacher';
+            const iconBg = isOfficial
+              ? isDark
+                ? '#1F1607'
+                : '#FEF3C7'
+              : colors.accentLight;
+            const iconColor = isOfficial
+              ? isDark
+                ? '#FBBF24'
+                : '#B45309'
+              : colors.accent;
 
-                <Text style={styles.threadSubtitle} numberOfLines={1}>
-                  {thread.subtitle}
-                </Text>
-
-                <View style={styles.threadPreviewRow}>
-                  <Text
-                    style={[
-                      styles.threadMessage,
-                      thread.unreadCount > 0 && styles.threadMessageUnread,
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {thread.senderPrefix && (
-                      <Text style={styles.senderPrefixText}>{thread.senderPrefix}</Text>
-                    )}
-                    {thread.lastMessage}
-                  </Text>
-
-                  {thread.unreadCount > 0 && (
-                    <View style={styles.unreadBadge}>
-                      <Text style={styles.unreadBadgeText}>{thread.unreadCount}</Text>
-                    </View>
-                  )}
-                </View>
-              </View>
-            </TouchableOpacity>
-          ))}
-        </View>
-      </ScrollView>
-
-      {/* Floating New Doubt (+) Button on Bottom Right */}
-      <TouchableOpacity
-        style={styles.fabNewDoubt}
-        activeOpacity={0.85}
-        onPress={() =>
-          Alert.alert('New Academic Doubt', 'Select a course channel or professor to start a conversation.')
-        }
-      >
-        <Feather name="plus" size={26} color="#FFFFFF" />
-      </TouchableOpacity>
-
-      {/* Quick Conversation Reply Modal */}
-      <Modal
-        visible={selectedThread !== null}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setSelectedThread(null)}
-      >
-        <TouchableOpacity
-          style={styles.modalBackdrop}
-          activeOpacity={1}
-          onPress={() => setSelectedThread(null)}
-        >
-          <TouchableOpacity activeOpacity={1} style={styles.modalCard}>
-            {selectedThread && (
-              <>
-                <View style={styles.modalHeader}>
+            return (
+              <TouchableOpacity
+                key={th.id}
+                activeOpacity={0.85}
+                onPress={() => handleOpenThread(th.id)}
+                style={[
+                  styles.threadCard,
+                  {
+                    backgroundColor: colors.cardBg,
+                    borderColor: colors.cardBorder,
+                    elevation: isDark ? 0 : 1,
+                  },
+                ]}
+              >
+                <View style={styles.threadAvatarWrapper}>
                   <View
                     style={[
                       styles.threadAvatarBox,
-                      {
-                        backgroundColor: selectedThread.avatarBg,
-                        borderColor: selectedThread.avatarBorder,
-                        width: 40,
-                        height: 40,
-                      },
+                      { backgroundColor: iconBg, borderColor: colors.cardBorder },
                     ]}
                   >
-                    <Text style={[styles.threadAvatarText, { color: selectedThread.avatarText }]}>
-                      {selectedThread.initials}
+                    {th.kind === 'direct' ? (
+                      <Text style={[styles.threadAvatarText, { color: iconColor }]}>PH</Text>
+                    ) : (
+                      <MaterialCommunityIcons
+                        name={(th.iconName || 'account-group') as any}
+                        size={21}
+                        color={iconColor}
+                      />
+                    )}
+                  </View>
+                </View>
+
+                <View style={styles.threadContentCol}>
+                  <View style={styles.threadTitleRow}>
+                    <Text
+                      style={[styles.threadName, { color: colors.textPrimary }]}
+                      numberOfLines={1}
+                    >
+                      {getThreadDisplayTitle(th)}
+                    </Text>
+                    <Text
+                      style={[
+                        styles.threadTime,
+                        { color: th.unreadForStudent > 0 ? colors.accent : colors.textMuted },
+                        th.unreadForStudent > 0 && { fontWeight: '700' },
+                      ]}
+                    >
+                      {th.lastTime}
                     </Text>
                   </View>
-                  <View style={{ flex: 1, marginLeft: 10 }}>
-                    <Text style={styles.modalTitle}>{selectedThread.name}</Text>
-                    <Text style={styles.modalSubtitle}>{selectedThread.subtitle}</Text>
-                  </View>
-                  <TouchableOpacity
-                    style={styles.modalCloseBtn}
-                    onPress={() => setSelectedThread(null)}
+
+                  <Text
+                    style={[styles.threadSubtitle, { color: colors.textSecondary }]}
+                    numberOfLines={1}
                   >
-                    <Feather name="x" size={16} color="#64748B" />
-                  </TouchableOpacity>
-                </View>
+                    {getThreadDisplaySub(th)}
+                  </Text>
 
-                <View style={styles.chatBubbleIncoming}>
-                  <Text style={styles.chatBubbleText}>{selectedThread.lastMessage}</Text>
-                  <Text style={styles.chatBubbleTime}>{selectedThread.time}</Text>
-                </View>
+                  <View style={styles.threadPreviewRow}>
+                    <Text
+                      style={[
+                        styles.threadMessage,
+                        {
+                          color:
+                            th.unreadForStudent > 0 ? colors.textPrimary : colors.textSecondary,
+                        },
+                        th.unreadForStudent > 0 && { fontWeight: '600' },
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {preview}
+                    </Text>
 
-                <View style={styles.replyRow}>
-                  <TextInput
-                    style={styles.replyInput}
-                    placeholder="Write a message or ask a doubt..."
-                    placeholderTextColor="#94A3B8"
-                    value={replyText}
-                    onChangeText={setReplyText}
-                  />
-                  <TouchableOpacity style={styles.sendBtn} onPress={handleSendReply}>
-                    <Feather name="send" size={16} color="#FFFFFF" />
-                  </TouchableOpacity>
+                    {th.unreadForStudent > 0 && (
+                      <View style={[styles.unreadBadge, { backgroundColor: colors.accent }]}>
+                        <Text style={styles.unreadBadgeText}>{th.unreadForStudent}</Text>
+                      </View>
+                    )}
+                  </View>
                 </View>
-              </>
-            )}
-          </TouchableOpacity>
-        </TouchableOpacity>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </ScrollView>
+
+      {/* Full-Screen WhatsApp-Style Chat Room Modal */}
+      <Modal
+        visible={openThread !== null}
+        animationType="slide"
+        onRequestClose={() => setOpenThreadId(null)}
+      >
+        {openThread && (
+          <KeyboardAvoidingView
+            style={[styles.roomRoot, { backgroundColor: chatCanvasBg }]}
+            behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+          >
+            {/* Room Header */}
+            <View
+              style={[
+                styles.roomHeader,
+                { backgroundColor: colors.bg, borderBottomColor: colors.divider },
+              ]}
+            >
+              <TouchableOpacity
+                style={styles.roomBackBtn}
+                onPress={() => setOpenThreadId(null)}
+              >
+                <Feather name="arrow-left" size={22} color={colors.textPrimary} />
+              </TouchableOpacity>
+              <View style={{ flex: 1 }}>
+                <Text style={[styles.roomTitle, { color: colors.textPrimary }]} numberOfLines={1}>
+                  {getThreadDisplayTitle(openThread)}
+                </Text>
+                <Text
+                  style={[styles.roomSubtitle, { color: colors.textSecondary }]}
+                  numberOfLines={1}
+                >
+                  {getThreadDisplaySub(openThread)}
+                </Text>
+              </View>
+            </View>
+
+            {/* Message Bubbles */}
+            <ScrollView
+              ref={scrollRef}
+              style={{ flex: 1 }}
+              contentContainerStyle={styles.messagesContainer}
+              showsVerticalScrollIndicator={false}
+              onContentSizeChange={() =>
+                scrollRef.current?.scrollToEnd({ animated: true })
+              }
+            >
+              {openThread.messages.map((msg) => {
+                const isMe = msg.senderRole === 'student';
+                return (
+                  <View
+                    key={msg.id}
+                    style={[
+                      styles.bubbleRow,
+                      isMe ? styles.bubbleRowRight : styles.bubbleRowLeft,
+                    ]}
+                  >
+                    <View
+                      style={[
+                        styles.bubble,
+                        isMe
+                          ? [
+                              styles.bubbleMe,
+                              { backgroundColor: myBubbleBg, borderColor: colors.accentBorder },
+                            ]
+                          : [
+                              styles.bubbleOther,
+                              { backgroundColor: otherBubbleBg, borderColor: colors.cardBorder },
+                            ],
+                      ]}
+                    >
+                      {!isMe && (
+                        <Text style={[styles.bubbleSender, { color: colors.accent }]}>
+                          {msg.senderName}
+                        </Text>
+                      )}
+                      {msg.isNotice && (
+                        <View
+                          style={[
+                            styles.noticePill,
+                            { backgroundColor: colors.dangerBg },
+                          ]}
+                        >
+                          <Text style={[styles.noticePillText, { color: colors.dangerText }]}>
+                            OFFICIAL NOTICE
+                          </Text>
+                        </View>
+                      )}
+                      <Text
+                        style={[
+                          styles.bubbleText,
+                          { color: isMe ? myBubbleText : colors.textPrimary },
+                        ]}
+                      >
+                        {msg.text}
+                      </Text>
+                      <Text
+                        style={[
+                          styles.bubbleTime,
+                          { color: isMe && isDark ? 'rgba(255,255,255,0.72)' : colors.textMuted },
+                        ]}
+                      >
+                        {msg.time}
+                      </Text>
+                    </View>
+                  </View>
+                );
+              })}
+            </ScrollView>
+
+            {/* Bottom Composer Bar */}
+            <View
+              style={[
+                styles.composerBar,
+                { backgroundColor: colors.bg, borderTopColor: colors.divider },
+              ]}
+            >
+              <TextInput
+                style={[
+                  styles.composerInput,
+                  {
+                    backgroundColor: colors.inputBg,
+                    borderColor: colors.inputBorder,
+                    color: colors.textPrimary,
+                  },
+                ]}
+                placeholder="Write a message or ask a doubt..."
+                placeholderTextColor={colors.textMuted}
+                multiline
+                value={draftText}
+                onChangeText={setDraftText}
+              />
+              <TouchableOpacity
+                disabled={!draftText.trim()}
+                style={[
+                  styles.composerSendBtn,
+                  {
+                    backgroundColor: draftText.trim() ? colors.accent : colors.chipBg,
+                  },
+                ]}
+                onPress={handleSend}
+              >
+                <Feather
+                  name="send"
+                  size={17}
+                  color={draftText.trim() ? '#FFFFFF' : colors.textMuted}
+                />
+              </TouchableOpacity>
+            </View>
+          </KeyboardAvoidingView>
+        )}
       </Modal>
     </View>
   );
 }
 
-function FAULTS_OR_FACULTY(list: FacultyMember[]) {
-  return list;
-}
-
 const styles = StyleSheet.create({
-  screenWrapper: {
-    flex: 1,
-    backgroundColor: '#F8FAFC',
-  },
-  scrollContent: {
-    paddingHorizontal: 18,
-    paddingTop: 14,
-    paddingBottom: 150,
-  },
-  headerSection: {
-    marginTop: 34,
-    marginBottom: 16,
-  },
-  screenTitle: {
-    fontSize: 26,
-    fontWeight: '800',
-    color: '#0F172A',
-    letterSpacing: -0.4,
-  },
-  screenSubtitle: {
-    fontSize: 12,
-    color: '#94A3B8',
-    marginTop: 3,
-    fontWeight: '500',
-  },
+  screenWrapper: { flex: 1 },
+  scrollContent: { paddingHorizontal: 18, paddingTop: 14, paddingBottom: 150 },
+  headerSection: { marginTop: 34, marginBottom: 16 },
+  screenTitle: { fontSize: 26, fontWeight: '800', letterSpacing: -0.4 },
+  screenSubtitle: { fontSize: 12, marginTop: 3, fontWeight: '500' },
 
-  // Segmented Control
   segmentedContainer: {
     flexDirection: 'row',
-    backgroundColor: '#E2E8F0',
     borderRadius: 16,
     padding: 4,
-    marginBottom: 20,
+    marginBottom: 16,
   },
-  segmentBtn: {
-    flex: 1,
-    paddingVertical: 9,
-    alignItems: 'center',
-    borderRadius: 12,
-  },
-  segmentBtnActive: {
-    backgroundColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 1 },
-    shadowOpacity: 0.08,
-    shadowRadius: 2,
-    elevation: 2,
-  },
-  segmentText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: '#64748B',
-  },
-  segmentTextActive: {
-    color: '#0F172A',
-    fontWeight: '700',
-  },
+  segmentBtn: { flex: 1, paddingVertical: 9, alignItems: 'center', borderRadius: 12 },
+  segmentBtnActive: { elevation: 2 },
+  segmentText: { fontSize: 12, fontWeight: '600' },
 
-  // Available Faculty Section
-  facultySection: {
-    marginBottom: 20,
-  },
-  sectionHeaderRow: {
+  officeBanner: {
+    borderRadius: 18,
+    padding: 13,
+    borderWidth: 1,
     flexDirection: 'row',
+    alignItems: 'center',
     justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: 12,
-    paddingHorizontal: 2,
+    marginBottom: 18,
+    gap: 10,
   },
-  sectionLabel: {
-    fontSize: 11,
-    fontWeight: '800',
-    color: '#94A3B8',
-    letterSpacing: 0.7,
-  },
-  sectionActionLink: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: '#059669',
-  },
-  facultyRail: {
-    paddingVertical: 4,
-    gap: 14,
-  },
-  facultyItem: {
-    width: 78,
-    alignItems: 'center',
-    marginRight: 10,
-  },
-  facultyAvatarContainer: {
-    position: 'relative',
-    marginBottom: 6,
-  },
-  facultyCircle: {
-    width: 56,
-    height: 56,
-    borderRadius: 28,
+  officeLeft: { flexDirection: 'row', alignItems: 'center', gap: 11, flex: 1 },
+  officeAvatar: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.06,
-    shadowRadius: 4,
-    elevation: 2,
+    position: 'relative',
   },
-  facultyInitials: {
-    fontWeight: '800',
-  },
-  facultyStatusDot: {
+  officeAvatarText: { fontSize: 14, fontWeight: '800' },
+  officeDot: {
     position: 'absolute',
     bottom: 0,
     right: 0,
-    width: 14,
-    height: 14,
-    borderRadius: 7,
+    width: 12,
+    height: 12,
+    borderRadius: 6,
     borderWidth: 2,
-    borderColor: '#FFFFFF',
   },
-  facultyName: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: '#1E293B',
-    textAlign: 'center',
-    width: '100%',
+  officeName: { fontSize: 14, fontWeight: '700' },
+  officeMeta: { fontSize: 11, marginTop: 2, fontWeight: '500' },
+  officeStatusPill: {
+    borderWidth: 1,
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
   },
-  facultyDept: {
-    fontSize: 10,
-    color: '#94A3B8',
-    textAlign: 'center',
-    marginTop: 1,
-  },
+  officeStatusText: { fontSize: 10, fontWeight: '800' },
 
-  // Recent Conversations
   conversationsHeaderRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
@@ -566,208 +582,115 @@ const styles = StyleSheet.create({
     marginBottom: 12,
     paddingHorizontal: 2,
   },
-  threadsList: {
-    gap: 12,
-  },
+  sectionLabel: { fontSize: 11, fontWeight: '800', letterSpacing: 0.7 },
+  sectionActionLink: { fontSize: 11, fontWeight: '700' },
+  threadsList: { gap: 10 },
   threadCard: {
-    backgroundColor: '#FFFFFF',
     borderRadius: 20,
     padding: 14,
     borderWidth: 1,
-    borderColor: '#F1F5F9',
     flexDirection: 'row',
     alignItems: 'flex-start',
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.03,
-    shadowRadius: 6,
-    elevation: 1,
-    marginBottom: 10,
   },
-  threadAvatarWrapper: {
-    position: 'relative',
-    marginRight: 13,
-  },
+  threadAvatarWrapper: { marginRight: 13 },
   threadAvatarBox: {
-    width: 48,
-    height: 48,
+    width: 46,
+    height: 46,
     borderRadius: 14,
     borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  threadAvatarText: {
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  threadStatusDot: {
-    position: 'absolute',
-    bottom: -2,
-    right: -2,
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    borderWidth: 2,
-    borderColor: '#FFFFFF',
-  },
-  threadContentCol: {
-    flex: 1,
-  },
+  threadAvatarText: { fontSize: 14, fontWeight: '800' },
+  threadContentCol: { flex: 1 },
   threadTitleRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'baseline',
     marginBottom: 2,
   },
-  threadName: {
-    fontSize: 14,
-    fontWeight: '700',
-    color: '#0F172A',
-    flex: 1,
-    marginRight: 8,
-  },
-  threadTime: {
-    fontSize: 11,
-    fontWeight: '500',
-    color: '#94A3B8',
-  },
-  threadTimeUnread: {
-    color: '#059669',
-    fontWeight: '700',
-  },
-  threadSubtitle: {
-    fontSize: 11,
-    fontWeight: '600',
-    color: '#94A3B8',
-    marginBottom: 4,
-  },
+  threadName: { fontSize: 14, fontWeight: '700', flex: 1, marginRight: 8 },
+  threadTime: { fontSize: 11, fontWeight: '500' },
+  threadSubtitle: { fontSize: 11, fontWeight: '600', marginBottom: 4 },
   threadPreviewRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
   },
-  threadMessage: {
-    fontSize: 12,
-    color: '#64748B',
-    flex: 1,
-    paddingRight: 8,
-  },
-  threadMessageUnread: {
-    color: '#334155',
-    fontWeight: '600',
-  },
-  senderPrefixText: {
-    color: '#1E293B',
-    fontWeight: '700',
-  },
+  threadMessage: { fontSize: 12, flex: 1, paddingRight: 8 },
   unreadBadge: {
-    width: 20,
+    minWidth: 20,
     height: 20,
+    paddingHorizontal: 6,
     borderRadius: 10,
-    backgroundColor: '#10B981',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  unreadBadgeText: {
-    fontSize: 10,
-    fontWeight: '800',
-    color: '#FFFFFF',
-  },
+  unreadBadgeText: { fontSize: 10, fontWeight: '800', color: '#FFFFFF' },
 
-  // Floating Action Button (+)
-  fabNewDoubt: {
-    position: 'absolute',
-    bottom: 82,
-    right: 20,
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: '#059669',
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#059669',
-    shadowOffset: { width: 0, height: 6 },
-    shadowOpacity: 0.35,
-    shadowRadius: 10,
-    elevation: 6,
-  },
-
-  // Modal Styles
-  modalBackdrop: {
-    flex: 1,
-    backgroundColor: 'rgba(15,23,42,0.55)',
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: 18,
-  },
-  modalCard: {
-    width: '100%',
-    maxWidth: 370,
-    backgroundColor: '#FFFFFF',
-    borderRadius: 24,
-    padding: 18,
-  },
-  modalHeader: {
+  // Chat Room Modal
+  roomRoot: { flex: 1 },
+  roomHeader: {
+    paddingTop: 50,
+    paddingHorizontal: 14,
+    paddingBottom: 12,
     flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 14,
+    gap: 10,
+    borderBottomWidth: 1,
   },
-  modalTitle: {
-    fontSize: 15,
-    fontWeight: '800',
-    color: '#0F172A',
-  },
-  modalSubtitle: {
-    fontSize: 11,
-    color: '#64748B',
-    fontWeight: '500',
-  },
-  modalCloseBtn: {
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: '#F1F5F9',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  chatBubbleIncoming: {
-    backgroundColor: '#F1F5F9',
+  roomBackBtn: { padding: 6 },
+  roomTitle: { fontSize: 16, fontWeight: '800' },
+  roomSubtitle: { fontSize: 11, marginTop: 1 },
+  messagesContainer: { padding: 14, gap: 8 },
+  bubbleRow: { flexDirection: 'row', width: '100%' },
+  bubbleRowRight: { justifyContent: 'flex-end' },
+  bubbleRowLeft: { justifyContent: 'flex-start' },
+  bubble: {
+    maxWidth: '82%',
     borderRadius: 16,
-    padding: 12,
-    marginBottom: 14,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderWidth: 1,
+    gap: 3,
   },
-  chatBubbleText: {
-    fontSize: 13,
-    color: '#1E293B',
-    lineHeight: 18,
+  bubbleMe: { borderTopRightRadius: 4 },
+  bubbleOther: { borderTopLeftRadius: 4 },
+  bubbleSender: { fontSize: 11, fontWeight: '800' },
+  noticePill: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 6,
+    marginBottom: 2,
   },
-  chatBubbleTime: {
-    fontSize: 10,
-    color: '#94A3B8',
-    marginTop: 6,
-    textAlign: 'right',
-  },
-  replyRow: {
+  noticePillText: { fontSize: 9, fontWeight: '800' },
+  bubbleText: { fontSize: 14, lineHeight: 20 },
+  bubbleTime: { fontSize: 10, textAlign: 'right', marginTop: 2 },
+
+  composerBar: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-end',
+    paddingHorizontal: 12,
+    paddingTop: 10,
+    paddingBottom: Platform.OS === 'ios' ? 28 : 14,
+    borderTopWidth: 1,
     gap: 8,
   },
-  replyInput: {
+  composerInput: {
     flex: 1,
-    backgroundColor: '#F8FAFC',
+    minHeight: 42,
+    maxHeight: 100,
     borderWidth: 1,
-    borderColor: '#E2E8F0',
-    borderRadius: 14,
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-    fontSize: 13,
-    color: '#0F172A',
+    borderRadius: 20,
+    paddingHorizontal: 14,
+    paddingVertical: 9,
+    fontSize: 14,
   },
-  sendBtn: {
+  composerSendBtn: {
     width: 42,
     height: 42,
-    borderRadius: 14,
-    backgroundColor: '#059669',
+    borderRadius: 21,
     alignItems: 'center',
     justifyContent: 'center',
   },

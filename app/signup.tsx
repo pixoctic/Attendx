@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import {
   View,
   Text,
@@ -10,13 +10,25 @@ import {
   ScrollView,
   Alert,
   Image,
+  StatusBar,
 } from 'react-native';
 import { Feather, MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
 import * as SecureStore from 'expo-secure-store';
+import { useTheme, getColors } from '../lib/ThemeContext';
+import { getDeviceId } from '../lib/deviceId';
 
 export default function SignupScreen() {
+  const { isDark } = useTheme();
+  const colors = getColors(isDark);
+
+  useEffect(() => {
+    if (Platform.OS === 'android') {
+      StatusBar.setBackgroundColor(colors.bg);
+      StatusBar.setBarStyle(isDark ? 'light-content' : 'dark-content');
+    }
+  }, [isDark, colors.bg]);
   // Profile Photo
   const [photoUri, setPhotoUri] = useState<string | null>(null);
 
@@ -38,9 +50,10 @@ export default function SignupScreen() {
   const [showPassword, setShowPassword] = useState(false);
 
   // Hardware UUID bound automatically for anti-proxy attendance
-  const deviceUUID = useMemo(() => {
-    const prefix = Platform.OS === 'ios' ? 'IOS' : 'AND';
-    return `UUID-${prefix}-99A1`;
+  const [deviceUUID, setDeviceUUID] = useState<string>('');
+
+  useEffect(() => {
+    getDeviceId().then(setDeviceUUID);
   }, []);
 
   // Pick or Capture Profile Photo
@@ -187,37 +200,37 @@ export default function SignupScreen() {
 
   return (
     <KeyboardAvoidingView
-      style={styles.container}
+      style={[styles.container, { backgroundColor: colors.bg }]}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
       <ScrollView
-        contentContainerStyle={styles.scrollContent}
+        contentContainerStyle={[styles.scrollContent, { backgroundColor: colors.bg }]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
         {/* Top Brand Header (Matches Login Theme) */}
         <View style={styles.brandHeader}>
-          <View style={styles.logoBox}>
-            <MaterialCommunityIcons name="qrcode-scan" size={28} color="#FFFFFF" />
+          <View style={[styles.logoBox, { backgroundColor: isDark ? '#000000' : '#0F172A', elevation: isDark ? 0 : 4, shadowColor: colors.shadow }]}>
+            <MaterialCommunityIcons name="qrcode-scan" size={28} color={isDark ? colors.accent : '#FFFFFF'} />
           </View>
           <View style={styles.brandTextGroup}>
             <View style={styles.brandTitleRow}>
-              <Text style={styles.brandTitle}>AttendX</Text>
-              <View style={styles.secureBadge}>
-                <Feather name="shield" size={10} color="#059669" />
-                <Text style={styles.secureBadgeText}>Encrypted</Text>
+              <Text style={[styles.brandTitle, { color: colors.textPrimary }]}>AttendX</Text>
+              <View style={[styles.secureBadge, { backgroundColor: isDark ? colors.successBg : '#ECFDF5', borderColor: isDark ? colors.successBorder : '#A7F3D0' }]}>
+                <Feather name="shield" size={10} color={isDark ? colors.successText : '#059669'} />
+                <Text style={[styles.secureBadgeText, { color: isDark ? colors.successText : '#059669' }]}>Encrypted</Text>
               </View>
             </View>
-            <Text style={styles.brandSubtitle}>
+            <Text style={[styles.brandSubtitle, { color: colors.textSecondary }]}>
               Unified Academic & Attendance Portal
             </Text>
           </View>
         </View>
 
         {/* Signup Form Card */}
-        <View style={styles.loginCard}>
-          <Text style={styles.cardHeading}>Request Access</Text>
-          <Text style={styles.cardSubheading}>
+        <View style={[styles.loginCard, { backgroundColor: colors.cardBg, borderColor: colors.cardBorder, elevation: isDark ? 0 : 3, shadowColor: colors.shadow }]}>
+          <Text style={[styles.cardHeading, { color: colors.textPrimary }]}>Request Access</Text>
+          <Text style={[styles.cardSubheading, { color: colors.textSecondary }]}>
             Complete your profile. An admin/HOD must approve your details and device UUID before you can sign in.
           </Text>
 
@@ -225,35 +238,35 @@ export default function SignupScreen() {
           <View style={styles.photoSection}>
             <TouchableOpacity
               activeOpacity={0.85}
-              style={styles.photoCircle}
+              style={[styles.photoCircle, { backgroundColor: colors.chipBg, borderColor: colors.accentBorder }]}
               onPress={handlePickPhoto}
             >
               {photoUri ? (
                 <Image source={{ uri: photoUri }} style={styles.photoPreview} />
               ) : (
                 <View style={styles.photoPlaceholder}>
-                  <Feather name="camera" size={22} color="#109D6D" />
-                  <Text style={styles.photoPlaceholderText}>Add Photo</Text>
+                  <Feather name="camera" size={22} color={colors.accent} />
+                  <Text style={[styles.photoPlaceholderText, { color: colors.accent }]}>Add Photo</Text>
                 </View>
               )}
-              <View style={styles.photoEditBadge}>
+              <View style={[styles.photoEditBadge, { backgroundColor: colors.accent }]}>
                 <Feather name={photoUri ? 'edit-2' : 'plus'} size={12} color="#FFFFFF" />
               </View>
             </TouchableOpacity>
-            <Text style={styles.photoHint}>Clear face photo for ID verification</Text>
+            <Text style={[styles.photoHint, { color: colors.textMuted }]}>Clear face photo for ID verification</Text>
           </View>
 
           {/* College / Department ID */}
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>ID (Admission / Roll / Staff ID) *</Text>
-            <View style={styles.inputWrapper}>
-              <Feather name="hash" size={17} color="#64748B" />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>ID (Admission / Roll / Staff ID) *</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="hash" size={17} color={colors.textMuted} />
               <TextInput
-                style={styles.textInput}
+                style={[styles.textInput, { color: colors.textPrimary }]}
                 value={userId}
                 onChangeText={setUserId}
                 placeholder="CS-2024-19"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
                 autoCapitalize="characters"
               />
             </View>
@@ -261,30 +274,30 @@ export default function SignupScreen() {
 
           {/* Full Name */}
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Full Name *</Text>
-            <View style={styles.inputWrapper}>
-              <Feather name="user" size={17} color="#64748B" />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Full Name *</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="user" size={17} color={colors.textMuted} />
               <TextInput
-                style={styles.textInput}
+                style={[styles.textInput, { color: colors.textPrimary }]}
                 value={fullName}
                 onChangeText={setFullName}
                 placeholder="Noyal Shinil"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
               />
             </View>
           </View>
 
           {/* Address */}
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Address *</Text>
-            <View style={[styles.inputWrapper, styles.addressWrapper]}>
-              <Feather name="map-pin" size={17} color="#64748B" style={{ marginTop: 2 }} />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Address *</Text>
+            <View style={[styles.inputWrapper, styles.addressWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="map-pin" size={17} color={colors.textMuted} style={{ marginTop: 2 }} />
               <TextInput
-                style={[styles.textInput, styles.addressInput]}
+                style={[styles.textInput, styles.addressInput, { color: colors.textPrimary }]}
                 value={address}
                 onChangeText={setAddress}
                 placeholder="House/Flat No, Street, City, District, PIN"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
                 multiline
                 numberOfLines={3}
               />
@@ -293,15 +306,15 @@ export default function SignupScreen() {
 
           {/* Primary Phone Number */}
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Phone Number *</Text>
-            <View style={styles.inputWrapper}>
-              <Feather name="phone" size={17} color="#64748B" />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Phone Number *</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="phone" size={17} color={colors.textMuted} />
               <TextInput
-                style={styles.textInput}
+                style={[styles.textInput, { color: colors.textPrimary }]}
                 value={phone}
                 onChangeText={setPhone}
                 placeholder="+91 98765 43210"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
                 keyboardType="phone-pad"
                 maxLength={15}
               />
@@ -310,15 +323,15 @@ export default function SignupScreen() {
 
           {/* Secondary Phone Number (Optional) */}
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Secondary Phone Number (Optional)</Text>
-            <View style={styles.inputWrapper}>
-              <Feather name="phone-call" size={17} color="#64748B" />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Secondary Phone Number (Optional)</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="phone-call" size={17} color={colors.textMuted} />
               <TextInput
-                style={styles.textInput}
+                style={[styles.textInput, { color: colors.textPrimary }]}
                 value={secondaryPhone}
                 onChangeText={setSecondaryPhone}
                 placeholder="+91 91234 56789"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
                 keyboardType="phone-pad"
                 maxLength={15}
               />
@@ -328,15 +341,15 @@ export default function SignupScreen() {
           {/* DOB & Age Row */}
           <View style={styles.inputRow}>
             <View style={[styles.inputGroup, { flex: 1.4 }]}>
-              <Text style={styles.inputLabel}>Date of Birth *</Text>
-              <View style={styles.inputWrapper}>
-                <Feather name="calendar" size={17} color="#64748B" />
+              <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Date of Birth *</Text>
+              <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+                <Feather name="calendar" size={17} color={colors.textMuted} />
                 <TextInput
-                  style={styles.textInput}
+                  style={[styles.textInput, { color: colors.textPrimary }]}
                   value={dob}
                   onChangeText={handleDobChange}
                   placeholder="DD/MM/YYYY"
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor={colors.textMuted}
                   keyboardType="number-pad"
                   maxLength={10}
                 />
@@ -344,14 +357,14 @@ export default function SignupScreen() {
             </View>
 
             <View style={[styles.inputGroup, { flex: 0.8 }]}>
-              <Text style={styles.inputLabel}>Age *</Text>
-              <View style={styles.inputWrapper}>
-                <Feather name="clock" size={17} color="#64748B" />
+              <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Age *</Text>
+              <View style={[styles.inputWrapper, { backgroundColor: colors.chipBg, borderColor: colors.inputBorder }]}>
+                <Feather name="clock" size={17} color={colors.textMuted} />
                 <TextInput
-                  style={[styles.textInput, { backgroundColor: '#F1F5F9', color: '#0F172A' }]}
+                  style={[styles.textInput, { color: colors.textPrimary, backgroundColor: colors.chipBg }]}
                   value={age}
                   editable={false}
-                  placeholderTextColor="#94A3B8"
+                  placeholderTextColor={colors.textMuted}
                 />
               </View>
             </View>
@@ -359,30 +372,30 @@ export default function SignupScreen() {
 
           {/* Parent Name */}
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Parent / Guardian Name *</Text>
-            <View style={styles.inputWrapper}>
-              <Feather name="user" size={17} color="#64748B" />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Parent / Guardian Name *</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="user" size={17} color={colors.textMuted} />
               <TextInput
-                style={styles.textInput}
+                style={[styles.textInput, { color: colors.textPrimary }]}
                 value={parentName}
                 onChangeText={setParentName}
                 placeholder="Enter parent/guardian full name"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
               />
             </View>
           </View>
 
           {/* Parent Phone Number */}
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Parent Phone Number *</Text>
-            <View style={styles.inputWrapper}>
-              <Feather name="users" size={17} color="#64748B" />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Parent Phone Number *</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="users" size={17} color={colors.textMuted} />
               <TextInput
-                style={styles.textInput}
+                style={[styles.textInput, { color: colors.textPrimary }]}
                 value={parentPhone}
                 onChangeText={setParentPhone}
                 placeholder="+91 94470 12345"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
                 keyboardType="phone-pad"
                 maxLength={15}
               />
@@ -391,15 +404,15 @@ export default function SignupScreen() {
 
           {/* Blood Group */}
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Blood Group *</Text>
-            <View style={styles.inputWrapper}>
-              <Feather name="droplet" size={17} color="#64748B" />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Blood Group *</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="droplet" size={17} color={colors.textMuted} />
               <TextInput
-                style={styles.textInput}
+                style={[styles.textInput, { color: colors.textPrimary }]}
                 value={bloodGroup}
                 onChangeText={setBloodGroup}
                 placeholder="A+, B+, O+, AB+ etc."
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
                 autoCapitalize="characters"
                 maxLength={3}
               />
@@ -408,15 +421,15 @@ export default function SignupScreen() {
 
           {/* Gmail */}
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Gmail Address *</Text>
-            <View style={styles.inputWrapper}>
-              <Feather name="mail" size={17} color="#64748B" />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Gmail Address *</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="mail" size={17} color={colors.textMuted} />
               <TextInput
-                style={styles.textInput}
+                style={[styles.textInput, { color: colors.textPrimary }]}
                 value={gmail}
                 onChangeText={setGmail}
                 placeholder="yourname@gmail.com"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
                 autoCapitalize="none"
                 keyboardType="email-address"
               />
@@ -425,39 +438,39 @@ export default function SignupScreen() {
 
           {/* Password */}
           <View style={styles.inputGroup}>
-            <Text style={styles.inputLabel}>Password *</Text>
-            <View style={styles.inputWrapper}>
-              <Feather name="lock" size={17} color="#64748B" />
+            <Text style={[styles.inputLabel, { color: colors.textSecondary }]}>Password *</Text>
+            <View style={[styles.inputWrapper, { backgroundColor: colors.inputBg, borderColor: colors.inputBorder }]}>
+              <Feather name="lock" size={17} color={colors.textMuted} />
               <TextInput
-                style={styles.textInput}
+                style={[styles.textInput, { color: colors.textPrimary }]}
                 value={password}
                 onChangeText={setPassword}
                 secureTextEntry={!showPassword}
                 placeholder="••••••••"
-                placeholderTextColor="#94A3B8"
+                placeholderTextColor={colors.textMuted}
               />
               <TouchableOpacity onPress={() => setShowPassword((prev) => !prev)}>
                 <Feather
                   name={showPassword ? 'eye-off' : 'eye'}
                   size={17}
-                  color="#64748B"
+                  color={colors.textMuted}
                 />
               </TouchableOpacity>
             </View>
           </View>
 
           {/* Hardware UUID Info Strip */}
-          <View style={styles.uuidNotice}>
-            <MaterialCommunityIcons name="cellphone-lock" size={18} color="#059669" />
-            <Text style={styles.uuidNoticeText}>
-              Device <Text style={styles.boldText}>{deviceUUID}</Text> will be bound to this profile upon submission.
+          <View style={[styles.uuidNotice, { backgroundColor: isDark ? colors.successBg : '#ECFDF5', borderColor: isDark ? colors.successBorder : '#A7F3D0' }]}>
+            <MaterialCommunityIcons name="cellphone-lock" size={18} color={isDark ? colors.successText : '#059669'} />
+            <Text style={[styles.uuidNoticeText, { color: isDark ? colors.successText : '#065F46' }]}>
+              Device <Text style={[styles.boldText, { color: isDark ? colors.successText : '#0F172A' }]}>{deviceUUID}</Text> will be bound to this profile upon submission.
             </Text>
           </View>
 
           {/* Submit Button */}
           <TouchableOpacity
             activeOpacity={0.88}
-            style={styles.signInBtn}
+            style={[styles.signInBtn, { backgroundColor: colors.accent }]}
             onPress={handleRegister}
           >
             <Text style={styles.signInBtnText}>Submit for Approval</Text>
@@ -469,7 +482,7 @@ export default function SignupScreen() {
             style={styles.toggleAuthBtn}
             onPress={() => router.replace('/login')}
           >
-            <Text style={styles.toggleAuthText}>
+            <Text style={[styles.toggleAuthText, { color: colors.accent }]}>
               Already registered? Sign in instead
             </Text>
           </TouchableOpacity>
