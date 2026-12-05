@@ -64,7 +64,7 @@ export default function TeacherChatScreen() {
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
   const [draftMessage, setDraftMessage] = useState('');
   const [sendAsNotice, setSendAsNotice] = useState(false);
-  const chatScrollRef = useRef<ScrollView | null>(null);
+  const chatScrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
 
   // Office Hours Quick State
   const [officeOpen, setOfficeOpen] = useState(true);
@@ -232,10 +232,7 @@ export default function TeacherChatScreen() {
         style={[styles.root, { backgroundColor: chatCanvasBg }]}
         behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       >
-        <StatusBar
-          barStyle={isDark ? 'light-content' : 'dark-content'}
-          backgroundColor={t.headerBg}
-        />
+        <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
 
         {/* Chat Conversation Header */}
         <View
@@ -501,7 +498,7 @@ export default function TeacherChatScreen() {
   // =========================================================================
   return (
     <View style={[styles.root, { backgroundColor: t.bg }]}>
-      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={t.headerBg} />
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
 
       {/* Top App Bar */}
       <View

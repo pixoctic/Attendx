@@ -18,11 +18,8 @@ export default function RegisterChoiceScreen() {
   const colors = getColors(isDark);
 
   useEffect(() => {
-    if (Platform.OS === 'android') {
-      StatusBar.setBackgroundColor(colors.bg);
-      StatusBar.setBarStyle(isDark ? 'light-content' : 'dark-content');
-    }
-  }, [isDark, colors.bg]);
+    StatusBar.setBarStyle(isDark ? 'light-content' : 'dark-content');
+  }, [isDark]);
   return (
     <KeyboardAvoidingView
       style={[styles.container, { backgroundColor: colors.bg }]}

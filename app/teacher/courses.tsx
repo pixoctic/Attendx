@@ -397,7 +397,7 @@ export default function TeacherCoursesScreen() {
 
   return (
     <View style={[styles.root, { backgroundColor: t.bg }]}>
-      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={t.headerBg} />
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
 
       {/* ==================== TOP APP BAR ==================== */}
       <View

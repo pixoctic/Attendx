@@ -22,11 +22,8 @@ export default function LoginScreen() {
   const colors = getColors(isDark);
 
   useEffect(() => {
-    if (Platform.OS === 'android') {
-      StatusBar.setBackgroundColor(colors.bg);
-      StatusBar.setBarStyle(isDark ? 'light-content' : 'dark-content');
-    }
-  }, [isDark, colors.bg]);
+    StatusBar.setBarStyle(isDark ? 'light-content' : 'dark-content');
+  }, [isDark]);
   // Form State
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');

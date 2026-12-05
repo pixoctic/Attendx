@@ -125,7 +125,7 @@ export default function StaffProfileScreen() {
   return (
     <>
       <Animated.View style={[styles.container, { backgroundColor: colors.bg }]}>
-        <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} animated={true} backgroundColor={colors.bg} />
+        <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
 
         {/* Top Header with Back Button & Theme Toggle */}
         <Animated.View style={[styles.topHeader, { backgroundColor: colors.bg }]}>

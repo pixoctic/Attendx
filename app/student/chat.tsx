@@ -47,7 +47,7 @@ export default function ChatScreen() {
 
   const [openThreadId, setOpenThreadId] = useState<string | null>(null);
   const [draftText, setDraftText] = useState('');
-  const scrollRef = useRef<ScrollView | null>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView> | null>(null);
 
   const loadChat = useCallback(async () => {
     const storedUserId = await SecureStore.getItemAsync('student_userId');

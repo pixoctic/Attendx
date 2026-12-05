@@ -390,7 +390,7 @@ export default function TeacherHomeScreen() {
 
   return (
     <View style={[styles.root, { backgroundColor: t.bg }]}>
-      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} backgroundColor={t.headerBg} />
+      <StatusBar barStyle={isDark ? 'light-content' : 'dark-content'} />
 
       {/* ==================== STICKY TOP APP BAR ==================== */}
       <View

@@ -23,11 +23,8 @@ export default function StaffSignupScreen() {
   const colors = getColors(isDark);
 
   useEffect(() => {
-    if (Platform.OS === 'android') {
-      StatusBar.setBackgroundColor(colors.bg);
-      StatusBar.setBarStyle(isDark ? 'light-content' : 'dark-content');
-    }
-  }, [isDark, colors.bg]);
+    StatusBar.setBarStyle(isDark ? 'light-content' : 'dark-content');
+  }, [isDark]);
   // Profile Photo
   const [photoUri, setPhotoUri] = useState<string | null>(null);
 

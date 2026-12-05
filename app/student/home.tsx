@@ -70,11 +70,8 @@ export default function HomeScreen() {
   const [activeSem, setActiveSem] = useState<SemesterConfig>(DEFAULT_SEMESTER_CONFIGS[5]);
 
   useEffect(() => {
-    if (Platform.OS === 'android') {
-      StatusBar.setBackgroundColor(colors.bg);
-      StatusBar.setBarStyle(isDark ? 'light-content' : 'dark-content');
-    }
-  }, [isDark, colors.bg]);
+    StatusBar.setBarStyle(isDark ? 'light-content' : 'dark-content');
+  }, [isDark]);
 
   const upperWaveGlide = useRef(new Animated.Value(0));
   const lowerWaveGlide = useRef(new Animated.Value(0));
